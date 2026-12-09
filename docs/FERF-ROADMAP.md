@@ -13,6 +13,7 @@ reviewable.
 
 - Locate the native dynamic-vertex reset point, or prove an explicit basis
   restoration/delta-tracking design.
+- Prefer dispatcher argument injection over an extra evaluator call.
 - Unicorn oracle for the native DIFF evaluator.
 - Stable-basis and neutral-restore proof.
 - Resource-local MorphRecord resolver.

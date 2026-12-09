@@ -6,6 +6,10 @@ Capture native expression weights, evaluate the FERF retargeting graph, resolve
 resource-local MorphRecords, merge them with the native batch, and submit the
 combined record arrays to the native Geometry Evaluator.
 
+The intended submission point is the existing dispatcher CALL, after the
+engine's dynamic-vertex reset. Calling the evaluator a second time from an F4SE
+task is explicitly not the proposal.
+
 ## Static evidence in favour
 
 - The Geometry Evaluator consumes record pointers, not native 8-bit indices.
@@ -34,6 +38,17 @@ vertices itself.
 **NO-GO for direct per-frame absolute-weight use. CONDITIONAL GO only for an
 offline POC that first proves a stable basis reset or a correct delta-tracking
 scheme.**
+
+The viable shape is **dispatcher argument injection**: replace or extend the
+record batch at the existing ApplyMorphs CALL so it is evaluated once in the
+engine's normal update. This preserves engine-owned timing and avoids an extra
+additive pass. It still requires proof that:
+
+- the dynamic buffer is reset from a stable basis before the CALL;
+- the CALL happens once per visible update, not multiple times;
+- the native batch capacity can be extended without colliding with the engine's
+  54-channel arrays;
+- FERF records are not applied again by another path.
 
 The next stage must first locate the native reset point, then run a controlled
 Unicorn/NumPy oracle that proves:

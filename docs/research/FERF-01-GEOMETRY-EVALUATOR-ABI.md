@@ -77,6 +77,12 @@ that reset. Until it is located and proven:
 - any Native Record backend must either restore `geometry+0x180` from a stable
   basis before evaluation, or submit only a correctly tracked delta.
 
+The preferred architecture is therefore **batch injection at the existing
+dispatcher CALL**, not an extra evaluator call. If the engine has already reset
+the dynamic buffer before that CALL, FERF can merge its records into the same
+once-per-update batch. The additive evaluator is acceptable in that shape; it is
+not acceptable as a separately scheduled absolute-weight update.
+
 `docs/research/FERF-01-STABLE-BASIS.md` contains the full probe.
 
 ## Auxiliary records
