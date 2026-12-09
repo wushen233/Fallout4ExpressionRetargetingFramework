@@ -32,7 +32,7 @@ target("ferf_tests")
 if has_config("ferf_build_plugin") then
     local workspace_root = os.getenv("FO4_WORKSPACE_ROOT")
     if not workspace_root or workspace_root == "" then
-        raise("FO4_WORKSPACE_ROOT is required for the FERF plugin build")
+        error("FO4_WORKSPACE_ROOT is required for the FERF plugin build")
     end
     includes(path.join(workspace_root, "shared", "xmake", "commonlibf4.lua"))
     local commonlibf4_path = resolve_commonlib4(os.scriptdir())
@@ -51,12 +51,14 @@ if has_config("ferf_build_plugin") then
         add_files("src/plugin/**.cpp")
         add_headerfiles("src/plugin/**.h")
         add_includedirs("include", "src/plugin")
+        set_pcxxheader("src/plugin/pch.h")
         add_defines(
             'PLUGIN_NAME="FERF"',
             "PLUGIN_VERSION_MAJOR=0",
             "PLUGIN_VERSION_MINOR=1",
             "PLUGIN_VERSION_PATCH=0"
         )
+        add_installfiles("config/FERF.ini", { prefixdir = "F4SE/Plugins/FERF" })
         after_build(function (target)
             local output = path.join(os.scriptdir(), "data", "F4SE", "Plugins")
             os.mkdir(output)
@@ -65,5 +67,8 @@ if has_config("ferf_build_plugin") then
             if symbol and os.isfile(symbol) then
                 os.cp(symbol, output)
             end
+            local configOutput = path.join(output, "FERF")
+            os.mkdir(configOutput)
+            os.cp(path.join(os.scriptdir(), "config", "FERF.ini"), configOutput)
         end)
 end
