@@ -60,7 +60,10 @@ Observed in both accessors:
 | `0x18` | Secondary record array pointer |
 | `0x28` | Secondary count |
 
-The count is checked for zero before the array pointer is dereferenced.
+The lookup loop checks the count before calling an accessor. The accessor itself
+does **not** return null when the count is zero: it takes a base-zero path and
+returns `index * stride` as an address. That is a small non-null pointer, not a
+valid record. Direct callers must check the count themselves.
 
 ## Registration cap
 

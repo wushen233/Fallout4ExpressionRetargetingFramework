@@ -2,6 +2,8 @@
 
 #include "diagnostics.h"
 
+#include <REL/Trampoline.h>
+
 #include <algorithm>
 #include <cctype>
 
@@ -65,35 +67,21 @@ namespace ferf::diagnostics
 
         [[nodiscard]] bool PatchCall(std::uintptr_t a_callSite, void* a_detour, HookSite& a_site, std::string& a_reason)
         {
-            const auto detour = reinterpret_cast<std::intptr_t>(a_detour);
-            const auto next = static_cast<std::intptr_t>(a_callSite + kHookSize);
-            const auto displacement = detour - next;
-            if (displacement < std::numeric_limits<std::int32_t>::min() ||
-                displacement > std::numeric_limits<std::int32_t>::max()) {
-                a_reason = "detour is out of rel32 range";
-                return false;
-            }
-
-            std::array<std::uint8_t, kHookSize> patch{};
-            patch[0] = 0xE8;
-            const auto rel = static_cast<std::int32_t>(displacement);
-            std::memcpy(patch.data() + 1, &rel, sizeof(rel));
-
             std::memcpy(a_site.original.data(), reinterpret_cast<const void*>(a_callSite), kHookSize);
             a_site.address = a_callSite;
             a_site.valid = true;
 
-            DWORD oldProtect = 0;
-            if (!MakeWritable(a_callSite, kHookSize, oldProtect)) {
-                a_reason = "VirtualProtect failed for CALL site";
-                return false;
+            auto& trampoline = REL::GetTrampoline();
+            if (trampoline.empty()) {
+                trampoline.create(0x1000);
             }
-            std::memcpy(reinterpret_cast<void*>(a_callSite), patch.data(), patch.size());
+            trampoline.write_call<5>(a_callSite, a_detour);
             FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(a_callSite), kHookSize);
-            RestoreProtect(a_callSite, kHookSize, oldProtect);
 
-            if (std::memcmp(reinterpret_cast<const void*>(a_callSite), patch.data(), patch.size()) != 0) {
-                a_reason = "CALL patch verification failed";
+            const auto* patched = reinterpret_cast<const std::uint8_t*>(a_callSite);
+            if (patched[0] != 0xE8 ||
+                std::memcmp(patched, a_site.original.data(), a_site.original.size()) == 0) {
+                a_reason = "CALL patch did not change the call site";
                 return false;
             }
             return true;
@@ -144,7 +132,7 @@ namespace ferf::diagnostics
             }
 
             if (g_config.sampleEvery != 0 && calls % g_config.sampleEvery == 0 &&
-                a_count != 0 && a_indices != nullptr) {
+                a_count != 0 && a_count <= 54 && a_indices != nullptr) {
                 REX::INFO(
                     "[FERF] dispatcher sample calls={} count={} firstIndex={} lastIndex={} geometry={}",
                     calls,

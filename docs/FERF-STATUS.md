@@ -26,6 +26,18 @@ push; this file must be updated if the branch moves.
 - Fail-closed diagnostic `FERF.dll` built locally against locked CommonLibF4 and
   VS2022.
 - Runtime-independent retargeting graph with unit tests.
+- HeadMorphLimit synthetic replay: 542/542 records, 551/551 compaction probes,
+  12/12 accessor probes, 54/54 representative weights, float32 max error 0.0.
+- Compaction contract independently confirmed: strict 0.01 threshold, any of 12
+  components keeps a four-vertex group, 1–3 tail vertices retained.
+- ARDEP, TRIEMF, and legacy-project audits completed.
+- TRIEMF hook/global-state hazards documented: player-only single target,
+  non-transactional install, and `ClearFaceEyeMorphs` side effects.
+- HME's external morph writes `FOD.vertexData + delta * weight` into the
+  dynamic buffer after dispatch, likely overwriting native output and skipping
+  normal/tangent updates.
+- LMML is body-only and explicitly refuses `BSDynamicTriShape`; it does not
+  prove a head morph path.
 
 ## Current research focus
 

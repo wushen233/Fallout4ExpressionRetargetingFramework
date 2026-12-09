@@ -40,3 +40,12 @@ The next stage must run a controlled Unicorn/NumPy oracle that proves:
 
 If any of these fails, fall back to Native Named or Virtual Morph rather than
 forcing the Native Record path.
+
+## Legacy warning
+
+HeadMorphExtensionPOC's AE path recomputes `FOD.vertexData + delta * weight` and
+writes the dynamic vertex buffer after every matching dispatch. It therefore
+likely overwrites native FaceGen output rather than adding to it, and it does
+not update normals/tangents. That is evidence for what not to do: FERF's
+Native Record route must submit a combined native+proxy batch through the
+native evaluator, not write a second geometry result behind the engine's back.

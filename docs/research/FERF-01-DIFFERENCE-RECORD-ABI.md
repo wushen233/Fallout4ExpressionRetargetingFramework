@@ -1,8 +1,8 @@
 # FERF-01 — Difference Morph Record ABI
 
-Evidence: **VERIFIED_STATIC** for field offsets, strides, and the four-vertex
-rounding. The exact compression threshold and tail rule remain
-**VERIFIED_OFFLINE / UNKNOWN** until the offline harness completes.
+Evidence: **VERIFIED_STATIC** for field offsets and strides; **VERIFIED_OFFLINE**
+for the compaction threshold, four-vertex grouping, tail handling, and run-count
+semantics.
 
 ## Primary record (`0x38` stride)
 
@@ -56,18 +56,25 @@ The evaluator:
 6. decodes signed 8-bit run lengths;
 7. applies quantized three-component deltas to the destination buffer.
 
-## Compression evidence
+## Compression contract
 
-OG DIFF compact `0x2935730` contains:
+The actual compactor at OG `0x2935730` was executed in the HeadMorphLimit
+Unicorn fixture against the available image. It establishes:
 
-```asm
-and r13d, 0xFFFFFFFC
-```
+- complete groups of four vertices (`n & ~3`);
+- for each group, `abs(int16 component * record.scale)` is evaluated on all 12
+  components;
+- the group is discarded only when **all 12** model-space values are strictly
+  below `0.01` (`0x3C23D70A`);
+- a value exactly equal to `0.01` is retained, so the comparison is strict `<`;
+- a group is retained when any one component is at or above the threshold;
+- the remaining 1–3 tail vertices are copied regardless of the threshold;
+- run bytes are signed chunks of at most 127 groups; run count equals the number
+  of emitted run bytes.
 
-This is direct static evidence of four-vertex rounding. The function also reads a
-float argument from `[rsp+0xB8]`, so the 0.01 threshold is likely supplied by the
-caller rather than as the immediate at `0x2935799`. The threshold and tail rule
-must be proven by the offline oracle, not inferred from a decompiler.
+The static `and r13d, 0xFFFFFFFC` remains the instruction-level confirmation of
+four-vertex rounding. The numeric contract is now **VERIFIED_OFFLINE**, not
+inferred.
 
 ## Geometry vertex layout
 

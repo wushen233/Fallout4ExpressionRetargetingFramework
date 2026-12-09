@@ -19,3 +19,11 @@ used only if A/B/C cannot satisfy the use case.
 The evaluator's source-buffer semantics are not yet proven. A "native-looking"
 ABI is not a geometry contract. FERF-01 deliberately stops before claiming
 runtime success.
+
+## TRIEMF lesson
+
+TRIEMF proves that replacing the two ApplyMorphs CALL sites is technically
+possible, but its global target/material/state model is player-only and not
+fail-closed when an actor is blocked. FERF must keep per-actor and
+resource-local identity from the start; a global pointer is not an acceptable
+shortcut.

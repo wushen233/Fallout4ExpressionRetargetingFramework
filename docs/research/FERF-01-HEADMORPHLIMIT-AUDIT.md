@@ -423,6 +423,30 @@ py -3.15 -B "$p\research-local\repro\verify_og_manifest.py" `
   --manifest "$p\research-local\manifests\headmorphlimit-synthetic-repro.json"
 ```
 
+The two MSVC fixtures were built with:
+
+```powershell
+$vc = 'D:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat'
+$ref = "$p\research-local\references\HeadMorphLimit_0.3.0"
+$out = "$p\research-local\repro\out"
+cmd.exe /d /s /c "call `"$vc`" >nul && cd /d `"$out`" && cl /nologo /std:c++20 /EHsc /W4 /WX /O2 /utf-8 /MD /Fo:overflow_cases.obj /Fe:overflow_cases.exe `"$ref\source\tests\overflow_cases.cpp`""
+cmd.exe /d /s /c "call `"$vc`" >nul && cd /d `"$out`" && cl /nologo /std:c++20 /EHsc /O2 /W4 /MT /LD /Fo:test_bridge.obj /Fe:hme_test_bridge.dll `"$ref\engine_validation\test_bridge.cpp`""
+cmd.exe /d /s /c "call `"$vc`" >nul && cd /d `"$out`" && cl /nologo /std:c++20 /EHsc /W4 /WX /O2 /utf-8 /MD /Fo:fallback_contract.obj /Fe:fallback_contract.exe `"$p\research-local\repro\fallback_contract.cpp`""
+```
+
+The unmodified verifier was also invoked against the available image to prove
+the historical hash gate is active:
+
+```powershell
+py -3.15 -B "$ref\engine_validation\verify_og.py" `
+  'E:\Workspaces\FO4\vendor\ghidra\inputs\f4\og\Fallout4.exe.unpacked.exe' `
+  "$p\research-local\repro\assets" `
+  "$out\hme_test_bridge.dll" `
+  "$out\original-verify-output.json"
+```
+
+It exited with `ValueError: unexpected SHA-256` at the first image check.
+
 The bridge and unit executables were built with MSVC 19.44.35230 using the
 reference source unchanged; the generated objects are under
 `research-local/repro/out/`. The engine replay has a 300-second manifest

@@ -35,7 +35,33 @@ must be reported separately.
 
 ## Current state
 
-The harness framework and record ABI tests are present. The full evaluator
-oracle is pending the HeadMorphLimit reproduction and is tracked as a FERF-02
-entry gate. No Unicorn result is claimed until an actual command output is
-stored in `research-local/`.
+The HeadMorphLimit reproduction is complete against the available OG image. The
+unmodified verifier's historical hash gate was left active and rejected both
+available images, so an explicitly new, fully hash-checked manifest was created
+for the vendor image `c53500f7…`. The verified code slices are byte-identical
+between the two OG images.
+
+Executed results:
+
+| Check | Result |
+|---|---:|
+| Reference unit tests | 23/23 |
+| Additional fallback/resource contract | 26/26 |
+| Synthetic head/outline replay | 542/542 |
+| Unit-weight float32 oracle | 542/542 |
+| Representative weight cases | 54/54 |
+| Sequential contributions | 2/2 |
+| Compaction / run-count probes | 551/551 |
+| Primary/secondary accessor probes | 12/12 |
+| Failures | 0 |
+
+The synthetic assets are not the original Chocolat TRI files. The historical
+`9a14…` image and Chocolat assets remain unavailable, so the historical 542
+result is still labeled **HISTORICAL** even though an independent synthetic 542
+run passed.
+
+The full evidence is in `docs/research/FERF-01-HEADMORPHLIMIT-AUDIT.md` and the
+ignored `research-local/manifests/headmorphlimit-synthetic-repro.json`.
+
+This does not validate the realtime expression dispatcher, F4SE hook
+installation, resource lifetime, or in-game rendering.

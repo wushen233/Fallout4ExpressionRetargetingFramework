@@ -2,9 +2,25 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
+
+BINARIES = {
+    "og-1.10.163": (
+        Path(r"E:\Workspaces\FO4\projects\DualWieldFramework\build\ghidra\input\Fallout4-1.10.163.exe"),
+        0x2A53B20,
+        0x5A00F00,
+    ),
+    "ae-1.11.240": (
+        Path(r"D:\UserData\Downloads\Fallout4 (1).exe"),
+        0x1074C0,
+        0x3216E10,
+    ),
+}
 
 
 def load_catalog() -> dict:
@@ -72,3 +88,34 @@ def test_plugin_constants_match_catalog() -> None:
         assert int(match.group(3), 16) == int(functions["SingleCall"]["rva"], 16)
         assert functions["ApplyMorphs"]["prologue"] == "48895c240848896c2410488974241857"
     assert len(matched_apply_rvas) == 2
+
+
+def test_actual_binaries_match_catalog() -> None:
+    if not all(path.exists() for path, _, _ in BINARIES.values()):
+        pytest.skip("local game binaries are not available")
+    sys.path.insert(0, str(ROOT / "tools/research"))
+    from extract_channels import extract
+    from pe_probe import load_pe, read_rva
+
+    catalog = load_catalog()
+    public_catalog = json.loads(
+        (ROOT / "assets/data/native_channels.json").read_text(encoding="utf-8")
+    )
+    for runtime_name, (path, initializer, table) in BINARIES.items():
+        runtime = extract(path, initializer, table)
+        expected_names = public_catalog["names"]
+        assert [item["canonical_name"] for item in runtime["channels"]] == expected_names
+
+        functions = catalog["runtimes"][runtime_name]["functions"]
+        pe = load_pe(path)
+        apply_morphs = int(functions["ApplyMorphs"]["rva"], 16)
+        prologue = read_rva(pe, apply_morphs, 16)
+        assert prologue.hex() == functions["ApplyMorphs"]["prologue"]
+
+        for wrapper in ("BatchCall", "SingleCall"):
+            entry = functions[wrapper]
+            call_rva = int(entry["rva"], 16)
+            raw = read_rva(pe, call_rva, 5)
+            assert raw.hex() == entry["bytes"]
+            displacement = int.from_bytes(raw[1:5], "little", signed=True)
+            assert call_rva + 5 + displacement == apply_morphs

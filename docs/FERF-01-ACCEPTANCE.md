@@ -9,8 +9,8 @@
 | 5 | Minimal C++/xmake project | PASS | `ferf_core`, `ferf_tests` build and pass |
 | 6 | GitHub Actions | PASS (configured) | Windows core + Python jobs |
 | 7 | Reference identity verification | PASS | three archive SHA-256 values match |
-| 8 | Source reuse classification | PARTIAL | ARDEP/TRIEMF/legacy audits in progress |
-| 9 | Third-party licence audit | PARTIAL | per-project audit documents |
+| 8 | Source reuse classification | PASS | ARDEP, TRIEMF, HeadMorphLimit, and legacy audits complete |
+| 9 | Third-party licence audit | PASS | ARDEP GPL+exceptions, TRIEMF no license, HeadMorphLimit no clear license; no code copied |
 | 10 | OG/AE binary identity | PASS with discrepancy | OG hash matches; AE historical hash does not |
 | 11 | Dual-runtime 54 channels | PASS | independent initializer extraction |
 | 12 | Dual-runtime ApplyMorphs | PASS | prologue + call graph |
@@ -21,8 +21,8 @@
 | 17 | Geometry Evaluator ABI | PASS | 5-argument contract |
 | 18 | Native Record Backend feasibility | PARTIAL | conditional GO for offline POC |
 | 19 | Stable basis / geometry contract | BLOCKED | dynamic-buffer source unproven |
-| 20 | HeadMorphLimit reproduction | PARTIAL | audit/reproduction in progress |
-| 21 | Offline harness | PARTIAL | framework + record tests; Unicorn oracle pending |
+| 20 | HeadMorphLimit reproduction | PASS with historical caveat | 542/542 synthetic replay, 551/551 compaction, 12/12 accessors, max error 0.0; original 9a14/Chocolat assets unavailable |
+| 21 | Offline harness | PASS for DIFF/compaction; FERF evaluator oracle pending | HeadMorphLimit Unicorn harness reproduced; Native Geometry Evaluator oracle still FERF-02 |
 | 22 | Read-only diagnostic plugin | PASS (build) | `FERF.dll` built; runtime untested |
 | 23 | Unsupported runtime refusal | PASS (static) | runtime gate + fail-closed paths |
 | 24 | Hook compatibility inventory | PASS | documented |

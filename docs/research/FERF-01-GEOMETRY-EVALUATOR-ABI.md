@@ -27,8 +27,12 @@ OG `0x682290` / AE `0x6E53F0`:
 5. Copy vertices into a temporary buffer.
 6. For each MorphRecord, call the DIFF Evaluator (`0x682A90` / `0x6E58A0`)
    with the temporary buffer as destination.
-7. Optionally process auxiliary records.
-8. Commit the temporary buffer back through the render/geometry path.
+7. Optionally process auxiliary records. The exact auxiliary contract is
+   **UNKNOWN**.
+8. The evaluator holds the geometry lock while working. Whether the final write
+   targets `geometry+0x180` (the dynamic vertex buffer) or another renderer-owned
+   buffer is not yet proven. Treat the commit direction as **INFERRED**, not
+   verified.
 
 ## Critical unresolved question
 

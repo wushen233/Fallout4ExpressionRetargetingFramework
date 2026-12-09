@@ -7,6 +7,8 @@ runtime, game binary, release DLL, or game asset was read.
 
 **Reference root:** `research-local/references/ARDEP_ExpressionCore_0.6.2-beta.3_FT1`
 
+**Machine-readable inventory:** `research-local/manifests/ardep-inventory.json`
+
 **FERF boundary:** FERF-01 is a read-only diagnostic foundation. The FERF README
 states that FERF-01 does not modify native expression arrays, TESNPC morph
 sliders, FOD vertices, or dynamic triangle vertices (`FERF README.md:34-36`). ARDEP's
@@ -151,7 +153,7 @@ twelve `ThirdParty` hashes all matched the packaged files.
 ### 4.3 Redistribution boundary for FERF
 
 1. **Do not copy ARDEP source into the public FERF repository in the current
-   state.** FERF has no license (`README.md:76-81`), while the ARDEP source is
+   state.** FERF has no license (`FERF README.md:76-81`), while the ARDEP source is
    GPL-3.0-or-later with exceptions. Copying or adapting code would require a
    license decision and corresponding-source compliance; this audit does not
    grant that decision.
@@ -356,7 +358,8 @@ exactly 2 after acquisition (`LiveFaceMorph.h:177-178`,
 
 The FOD `NiPointer` keeps the extra-data object alive, but it does not create a
 separate lifetime guarantee for the raw position allocation. `FaceSessions::Restore`
-calls `s.faceMorph.Reset()` before it checks whether the actor is still loaded
+resolves the handle, may set `a` to null, and still calls `s.faceMorph.Reset()`;
+it does not require a live actor or 3D object before Reset
 (`FaceSessions.h:127-135`). `Reset` can therefore read/write through
 `head->positions` after the actor's 3D/FaceGen state has been detached or
 rebuilt; `SameStorage` checks pointer equality, counts, and size, not whether
@@ -403,14 +406,14 @@ This has three consequences:
 - Pointer-address reuse (ABA) can make a new shape/face look like the old one if
   FormID, handle, base, and race also match. The identity checks reduce but do
   not eliminate that risk.
-- For automatic sessions, `SameTarget` requires exact model equality
-  (`FaceSessions.h:323-326`) and is called before `Check` in
-  `ServiceAutomatic` (`FaceSessions.h:424-426`). A changed face/model therefore
-  cancels the automatic session instead of reaching the `rebuiltFace` rebind
-  branch.
+- In the `ServiceAutomatic` path, `SameTarget` requires exact model equality
+  (`FaceSessions.h:323-326`) and is called before `Check`
+  (`FaceSessions.h:424-426`); a changed face/model is canceled there rather than
+  reaching the `rebuiltFace` rebind branch.
 - Manual sessions go through `WatchManual` (`FaceSessions.h:310-322`) and can
-  reach the one-rebind path; the behavior is not symmetric between manual and
-  automatic sessions.
+  reach the one-rebind path. The VM `WithActor` read path also calls `Check` on
+  an active automatic session (`TriPreview.h:376-388`), so rebind behavior is
+  path-dependent rather than uniform.
 
 `LiveFaceMorph::Find` additionally checks that the candidate shape is rooted in
 the face node and that `FindReferenceFor3D` points to the actor
