@@ -1,0 +1,69 @@
+set_project("Fallout4ExpressionRetargetingFramework")
+set_version("0.1.0")
+set_languages("c++23")
+set_warnings("allextra")
+set_encodings("utf-8")
+set_defaultmode("release")
+
+add_rules("mode.debug", "mode.release", "mode.releasedbg")
+
+add_cxxflags("/utf-8", { force = true, tools = { "msvc", "clang-cl" } })
+
+option("ferf_build_plugin")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build the F4SE diagnostic plugin (local FO4 workspace only)")
+option_end()
+
+target("ferf_core")
+    set_kind("static")
+    add_files("src/core/**.cpp")
+    add_headerfiles("include/ferf/**.h")
+    add_includedirs("include", { public = true })
+    set_group("FERF")
+
+target("ferf_tests")
+    set_kind("binary")
+    add_deps("ferf_core")
+    add_files("tests/unit/**.cpp")
+    add_includedirs("include")
+    set_group("FERF")
+
+if has_config("ferf_build_plugin") then
+    local workspace_root = os.getenv("FO4_WORKSPACE_ROOT")
+    if not workspace_root or workspace_root == "" then
+        raise("FO4_WORKSPACE_ROOT is required for the FERF plugin build")
+    end
+    includes(path.join(workspace_root, "shared", "xmake", "commonlibf4.lua"))
+    local commonlibf4_path = resolve_commonlib4(os.scriptdir())
+    includes(commonlibf4_path)
+
+    target("FERF")
+        set_kind("shared")
+        set_group("FERF")
+        add_rules("commonlibf4.plugin", {
+            name = "FERF",
+            author = "wushen233",
+            description = "Fallout 4 Expression Retargeting Framework",
+            version = "0.1.0"
+        })
+        add_deps("commonlibf4", "ferf_core")
+        add_files("src/plugin/**.cpp")
+        add_headerfiles("src/plugin/**.h")
+        add_includedirs("include", "src/plugin")
+        add_defines(
+            'PLUGIN_NAME="FERF"',
+            "PLUGIN_VERSION_MAJOR=0",
+            "PLUGIN_VERSION_MINOR=1",
+            "PLUGIN_VERSION_PATCH=0"
+        )
+        after_build(function (target)
+            local output = path.join(os.scriptdir(), "data", "F4SE", "Plugins")
+            os.mkdir(output)
+            os.cp(target:targetfile(), output)
+            local symbol = target:symbolfile()
+            if symbol and os.isfile(symbol) then
+                os.cp(symbol, output)
+            end
+        end)
+end

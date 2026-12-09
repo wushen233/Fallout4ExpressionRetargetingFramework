@@ -1,0 +1,30 @@
+# Build outputs
+/build/
+/.xmake/
+/.vs/
+/.vscode/
+*.user
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Local Python environment and caches
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local research inputs: never publish game binaries or third-party archives
+/research-local/
+
+# Local generated outputs
+/data/F4SE/Plugins/*.dll
+/data/F4SE/Plugins/*.pdb
+/tools/offline_engine/out/
+/tools/research/out/
+
+# Editor and OS noise
+Thumbs.db
+Desktop.ini
