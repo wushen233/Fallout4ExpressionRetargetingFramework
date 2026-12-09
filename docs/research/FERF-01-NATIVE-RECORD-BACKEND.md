@@ -19,18 +19,24 @@ vertices itself.
 
 ## Blocking evidence
 
-1. **Stable basis is unproven.** The evaluator reads the dynamic buffer.
-2. **Auxiliary-record semantics are unproven.**
-3. **Record ownership and lifetime are unproven.**
-4. **Thread affinity and lock scope are unproven.**
-5. **Render-commit timing is unproven.**
+1. **The evaluator is additive, not absolute.** It reads the current dynamic
+   buffer and writes the weighted delta back. Weight 0 does not restore neutral.
+   Repeated direct calls accumulate. See `FERF-01-STABLE-BASIS.md`.
+2. **No external reset was located.** The native pipeline must reset the
+   dynamic buffer somewhere, but FERF-01 did not identify or prove that point.
+3. **Auxiliary-record semantics are unproven.**
+4. **Record ownership and lifetime are unproven.**
+5. **Thread affinity and lock scope are unproven.**
+6. **Render-commit timing is unproven.**
 
 ## Verdict
 
-**CONDITIONAL GO for FERF-02 offline POC. NO-GO for runtime production use in
-FERF-01.**
+**NO-GO for direct per-frame absolute-weight use. CONDITIONAL GO only for an
+offline POC that first proves a stable basis reset or a correct delta-tracking
+scheme.**
 
-The next stage must run a controlled Unicorn/NumPy oracle that proves:
+The next stage must first locate the native reset point, then run a controlled
+Unicorn/NumPy oracle that proves:
 
 - a stable basis can be supplied or restored;
 - repeated evaluation at the same weight does not drift;
@@ -38,8 +44,8 @@ The next stage must run a controlled Unicorn/NumPy oracle that proves:
 - the auxiliary array may be null for the tested record types;
 - the count and vertex-domain checks can be enforced before the call.
 
-If any of these fails, fall back to Native Named or Virtual Morph rather than
-forcing the Native Record path.
+If the reset point cannot be proven, fall back to an explicit basis-restoration
+design or to Virtual Morph rather than forcing direct Native Record calls.
 
 ## Legacy warning
 

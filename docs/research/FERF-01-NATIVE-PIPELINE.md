@@ -92,4 +92,11 @@ The following are not proven in FERF-01:
 - face-animation LOD, distance culling, and dirty-state behavior;
 - whether the Geometry Evaluator re-bases from a stable CharGen basis.
 
+## 7. Verified geometry caution
+
+The Geometry Evaluator is additive: it reads `geometry+0x180`, adds the weighted
+DIFF, and writes back. Weight 0 is not a reset. See
+`FERF-01-STABLE-BASIS.md`. The unlocated native reset point is now the top
+pipeline question, above the speech/emotion blend order.
+
 These are FERF-02/03 questions and must not be guessed from field names.

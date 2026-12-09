@@ -34,25 +34,50 @@ OG `0x682290` / AE `0x6E53F0`:
    buffer is not yet proven. Treat the commit direction as **INFERRED**, not
    verified.
 
-## Critical unresolved question
+## Verified geometry contract: additive, not absolute
 
-The evaluator reads the **current dynamic vertex buffer** under a lock. FERF-01
-has not proven whether the source is:
+The evaluator reads the **current dynamic vertex buffer** under a lock, copies
+it to a temporary buffer, adds `weight * scale * DIFF`, and copies the result
+back to the same dynamic buffer. It does not read a separate CharGen/FOD/base
+source on the executed normal path.
 
-- a stable CharGen/FOD basis restored before each evaluation; or
-- the previous frame's already-deformed dynamic vertices.
+The OG Unicorn probe executed the real `0x682290`, the dynamic-to-temp decoder
+`0x1D27930`, and the temp-to-dynamic commit `0x1BC3540`. With a `+1.0 X` DIFF:
 
-If it is the latter, calling the evaluator every frame with an absolute weight
-would accumulate the same delta repeatedly. That would violate the FERF neutral
-restore and stable-basis requirements.
+```text
+weight 0 -> 0
+weight 1 -> 1
+weight 0 -> 1
+weight 1 -> 2
+weight 1 -> 3
+```
 
-Until this is proven by offline execution and then by a bounded runtime probe:
+Starting from `0.5`, one weight-1 call produced `1.5`.
 
-- do not call the Geometry Evaluator every frame;
-- do not use it for absolute expression weights in production;
-- do not treat NamedApply's FOD branch as a safe animation path.
+Therefore:
 
-This is the single most important FERF-01 technical blocker.
+- the evaluator is an **additive delta applicator**, not an absolute-weight
+  evaluator;
+- weight 0 is an additive no-op, not a neutral reset;
+- repeated calls accumulate;
+- the result depends on the prior contents of `geometry+0x180`.
+
+This is `VERIFIED_OFFLINE` for OG `0x682290` on the normal path. The AE
+evaluator was not executed, but the same structure is present.
+
+## What this means
+
+The native animation pipeline must have a reset point outside the evaluator,
+or native face animation would accumulate every frame. FERF-01 did not locate
+that reset. Until it is located and proven:
+
+- do not call the Geometry Evaluator directly with absolute per-frame weights;
+- do not treat NamedApply's non-FOD branch as a safe animation path;
+- do not assume the FOD branch provides a stable basis;
+- any Native Record backend must either restore `geometry+0x180` from a stable
+  basis before evaluation, or submit only a correctly tracked delta.
+
+`docs/research/FERF-01-STABLE-BASIS.md` contains the full probe.
 
 ## Auxiliary records
 

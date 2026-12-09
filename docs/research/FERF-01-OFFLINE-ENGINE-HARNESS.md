@@ -65,3 +65,11 @@ ignored `research-local/manifests/headmorphlimit-synthetic-repro.json`.
 
 This does not validate the realtime expression dispatcher, F4SE hook
 installation, resource lifetime, or in-game rendering.
+
+## Geometry-basis probe
+
+The OG Geometry Evaluator `0x682290` was also executed in Unicorn on its normal
+path. It reads `geometry+0x180`, adds the weighted DIFF, and writes the result
+back. Weight 0 is not a neutral reset; repeated weight-1 calls accumulated
+`0 -> 1 -> 2 -> 3` in the probe. The native reset point outside the evaluator
+was not found. See `FERF-01-STABLE-BASIS.md`.

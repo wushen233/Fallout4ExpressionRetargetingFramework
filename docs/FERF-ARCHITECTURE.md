@@ -24,6 +24,7 @@ Runtime ABI boundary
 Native backend (future)
   resource-local MorphRecord resolver
   native record batch
+  stable-basis reset (mandatory)
   native Geometry Evaluator
        |
        v
@@ -112,5 +113,8 @@ FERF-01 does not:
 - modify `Fallout4.exe` on disk;
 - deploy itself to a game directory.
 
-The Geometry Evaluator is the eventual native backend boundary, but its stable
-basis is unproven. That is a hard gate, not an implementation detail.
+The Geometry Evaluator is the eventual native backend boundary, but it is
+additive: it reads and rewrites the current dynamic buffer. Weight 0 is not a
+reset, and direct repeated absolute-weight calls accumulate. A stable-basis
+reset or a proven delta-tracking scheme is a hard gate, not an implementation
+detail.

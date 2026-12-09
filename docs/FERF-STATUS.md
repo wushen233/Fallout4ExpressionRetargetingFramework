@@ -41,15 +41,17 @@ push; this file must be updated if the branch moves.
 
 ## Current research focus
 
-- Stable CharGen basis vs previous-frame dynamic vertices.
+- Locate the native dynamic-vertex reset point, or design an explicit stable
+  basis restoration/delta-tracking scheme.
 - Auxiliary-record semantics in the Geometry Evaluator.
 - HeadMorphLimit offline reproduction and its actual hash gate.
 - TRIEMF/HeadMorphLimit hook ownership and shared bridge design.
 
 ## Blockers
 
-1. The Geometry Evaluator reads the dynamic vertex buffer. FERF-01 has not
-   proven whether a stable basis is restored before evaluation.
+1. The Geometry Evaluator is additive: it reads and rewrites the current
+   dynamic buffer. Weight 0 is not neutral and repeated direct calls accumulate.
+   The native reset point outside the evaluator has not been located.
 2. No local Address Library database was available; assembly-level RVAs are
    verified, Address Library IDs are UNKNOWN.
 3. Runtime validation of the diagnostic plugin has not been performed.
@@ -66,6 +68,9 @@ push; this file must be updated if the branch moves.
 - NamedApply returns bool and has an FOD/geometry mode branch.
 - NamedApply AE inlines the lookup used by the OG hook.
 - Primary records stride 0x38; secondary records stride 0x30.
+- The OG Geometry Evaluator's normal path is additive, not absolute.
+- Direct weight sequence 0 -> 1 -> 0 produced 0 -> 1 -> 1; repeated weight 1
+  reached 2 and 3.
 
 ## Unverified assumptions
 

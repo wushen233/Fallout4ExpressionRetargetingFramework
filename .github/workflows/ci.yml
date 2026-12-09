@@ -49,3 +49,6 @@ jobs:
 
       - name: Run catalog tests
         run: python -m pytest tests/python -q
+
+      - name: Repository content policy
+        run: python tools/research/check_repository_policy.py

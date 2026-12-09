@@ -11,6 +11,8 @@ reviewable.
 
 ## FERF-02 — Native Record Backend POC
 
+- Locate the native dynamic-vertex reset point, or prove an explicit basis
+  restoration/delta-tracking design.
 - Unicorn oracle for the native DIFF evaluator.
 - Stable-basis and neutral-restore proof.
 - Resource-local MorphRecord resolver.

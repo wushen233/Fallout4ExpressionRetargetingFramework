@@ -19,8 +19,8 @@
 | 15 | 176/255 index domain | PASS | accessor and lookup branches |
 | 16 | NamedApply differences | PASS | OG call vs AE inline |
 | 17 | Geometry Evaluator ABI | PASS | 5-argument contract |
-| 18 | Native Record Backend feasibility | PARTIAL | conditional GO for offline POC |
-| 19 | Stable basis / geometry contract | BLOCKED | dynamic-buffer source unproven |
+| 18 | Native Record Backend feasibility | PARTIAL | NO-GO for direct absolute weights; conditional on reset/delta design |
+| 19 | Stable basis / geometry contract | PASS (negative result) | verified additive evaluator; weight 0 is not neutral; native reset point still unknown |
 | 20 | HeadMorphLimit reproduction | PASS with historical caveat | 542/542 synthetic replay, 551/551 compaction, 12/12 accessors, max error 0.0; original 9a14/Chocolat assets unavailable |
 | 21 | Offline harness | PASS for DIFF/compaction; FERF evaluator oracle pending | HeadMorphLimit Unicorn harness reproduced; Native Geometry Evaluator oracle still FERF-02 |
 | 22 | Read-only diagnostic plugin | PASS (build) | `FERF.dll` built; runtime untested |
@@ -35,5 +35,6 @@
 ## Verdict
 
 **PARTIAL PASS.** The foundation, dual-runtime static audit, catalog, plugin
-build, and hook gate are complete. Runtime production use is blocked by the
-unproven stable-basis contract and by the absence of in-game validation.
+build, and hook gate are complete. The Geometry Evaluator is now proven
+additive; its native reset point is still unknown. Runtime production use is
+blocked by that contract and by the absence of in-game validation.
