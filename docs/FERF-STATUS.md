@@ -1,0 +1,70 @@
+# FERF Status
+
+## Current stage
+
+FERF-01 — Foundation and dual-runtime native expression research.
+
+## Repository
+
+- Public: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework`
+- Default branch: `main`
+- Development branch: `feature/ferf-01-foundation`
+- Local path: `E:/Workspaces/FO4/projects/Fallout4ExpressionRetargetingFramework`
+
+Exact commit and CI status are recorded in the FERF-01 handoff after the final
+push; this file must be updated if the branch moves.
+
+## Completed
+
+- Public repository, `main`, and feature branch created.
+- Minimal C++23/xmake core, unit tests, and GitHub Actions.
+- Canonical 54-channel catalog extracted independently from both executables.
+- OG/AE function inventory and dispatcher/accessor/record ABI research.
+- Morph index domain: 54, 176, 255, primary 0x38, secondary 0x30.
+- NamedApply OG/AE difference documented.
+- Geometry Evaluator 5-argument ABI and dynamic-buffer access documented.
+- Fail-closed diagnostic `FERF.dll` built locally against locked CommonLibF4 and
+  VS2022.
+- Runtime-independent retargeting graph with unit tests.
+
+## Current research focus
+
+- Stable CharGen basis vs previous-frame dynamic vertices.
+- Auxiliary-record semantics in the Geometry Evaluator.
+- HeadMorphLimit offline reproduction and its actual hash gate.
+- TRIEMF/HeadMorphLimit hook ownership and shared bridge design.
+
+## Blockers
+
+1. The Geometry Evaluator reads the dynamic vertex buffer. FERF-01 has not
+   proven whether a stable basis is restored before evaluation.
+2. No local Address Library database was available; assembly-level RVAs are
+   verified, Address Library IDs are UNKNOWN.
+3. Runtime validation of the diagnostic plugin has not been performed.
+4. The historical AE hash `fdcef37…` is not reproducible; local AE identity is
+   `061c1ab3…`.
+
+## Verified facts
+
+- OG `de0d932…`, AE `061c1ab3…`.
+- 54-channel order is identical on both runtimes.
+- Batch wrapper filters weights to `(0, 1]`.
+- Batch capacity is 54 indices and 54 weights.
+- Batch/single CALL targets match ApplyMorphs.
+- NamedApply returns bool and has an FOD/geometry mode branch.
+- NamedApply AE inlines the lookup used by the OG hook.
+- Primary records stride 0x38; secondary records stride 0x30.
+
+## Unverified assumptions
+
+- speech/emotion producers and blend order;
+- all head parts use the documented dispatcher;
+- auxiliary records may be null in mixed batches;
+- native geometry commit timing;
+- NamedApply per-frame safety;
+- diagnostic hook runtime safety.
+
+## Next stage
+
+FERF-02 starts only after the stable-basis oracle and the reference/hook audit
+are reviewable. No production retargeting claim is made before that gate.
