@@ -1,0 +1,850 @@
+{
+  "schema_version": 1,
+  "canonical_source": "Fallout4.exe fixed animation-name initializer",
+  "evidence": "VERIFIED_STATIC",
+  "channel_count": 54,
+  "names": [
+    "BrowSqueeze",
+    "JawFwd",
+    "JawOpen",
+    "LBrowOutUp",
+    "LCheekUp",
+    "LFrown",
+    "LJaw",
+    "LLipCornerIn",
+    "LLipCornerOut",
+    "LLwrLidDn",
+    "LLwrLidUp",
+    "LLwrLipDn",
+    "LLwrLipUp",
+    "LMidBrowDn",
+    "LMidBrowUp",
+    "LNoseUp",
+    "LOutBrowDn",
+    "LSmile",
+    "LUprLidDn",
+    "LUprLidUp",
+    "LUprLipDn",
+    "LUprLipUp",
+    "LwrLipFunnel",
+    "LwrLipRollIn",
+    "LwrLipRollOut",
+    "Pucker",
+    "RBrowOutUp",
+    "RCheekUp",
+    "RFrown",
+    "RJaw",
+    "RLipCornerIn",
+    "RLipCornerOut",
+    "RLwrLidDn",
+    "RLwrLidUp",
+    "RLwrLipDn",
+    "RLwrLipUp",
+    "RMidBrowDn",
+    "RMidBrowUp",
+    "RNoseUp",
+    "ROutBrowDn",
+    "RSmile",
+    "RUprLidDn",
+    "RUprLidUp",
+    "RUprLipDn",
+    "RUprLipUp",
+    "StickyLips",
+    "UprLipFunnel",
+    "UprLipRollIn",
+    "UprLipRollOut",
+    "Tongue",
+    "LookUp",
+    "LookDown",
+    "LookLeft",
+    "LookRight"
+  ],
+  "runtimes": {
+    "og-1.10.163-public-ip-igkbdpzu": {
+      "binary": {
+        "name": "Fallout4-1.10.163.exe",
+        "sha256": "de0d932e3d66d61619c36a2f47678964e1ab7ee4840e7be57b37c0f15c0d5bd1",
+        "size": 65503104,
+        "version": "1.10.163.0",
+        "image_base": "0x140000000"
+      },
+      "initializer_rva": "0x2a53b20",
+      "table_rva": "0x5a00f00",
+      "table_stride": "0x10",
+      "channel_count": 54,
+      "channels": [
+        {
+          "index": 0,
+          "canonical_name": "BrowSqueeze",
+          "name_rva": 47100752,
+          "table_record_rva": 94375680,
+          "initializer_instruction_rva": 44383012
+        },
+        {
+          "index": 1,
+          "canonical_name": "JawFwd",
+          "name_rva": 47100764,
+          "table_record_rva": 94375696,
+          "initializer_instruction_rva": 44383031
+        },
+        {
+          "index": 2,
+          "canonical_name": "JawOpen",
+          "name_rva": 47100776,
+          "table_record_rva": 94375712,
+          "initializer_instruction_rva": 44383057
+        },
+        {
+          "index": 3,
+          "canonical_name": "LBrowOutUp",
+          "name_rva": 47100784,
+          "table_record_rva": 94375728,
+          "initializer_instruction_rva": 44383083
+        },
+        {
+          "index": 4,
+          "canonical_name": "LCheekUp",
+          "name_rva": 47100800,
+          "table_record_rva": 94375744,
+          "initializer_instruction_rva": 44383109
+        },
+        {
+          "index": 5,
+          "canonical_name": "LFrown",
+          "name_rva": 47100812,
+          "table_record_rva": 94375760,
+          "initializer_instruction_rva": 44383135
+        },
+        {
+          "index": 6,
+          "canonical_name": "LJaw",
+          "name_rva": 47100820,
+          "table_record_rva": 94375776,
+          "initializer_instruction_rva": 44383161
+        },
+        {
+          "index": 7,
+          "canonical_name": "LLipCornerIn",
+          "name_rva": 47100832,
+          "table_record_rva": 94375792,
+          "initializer_instruction_rva": 44383187
+        },
+        {
+          "index": 8,
+          "canonical_name": "LLipCornerOut",
+          "name_rva": 47100848,
+          "table_record_rva": 94375808,
+          "initializer_instruction_rva": 44383213
+        },
+        {
+          "index": 9,
+          "canonical_name": "LLwrLidDn",
+          "name_rva": 47100864,
+          "table_record_rva": 94375824,
+          "initializer_instruction_rva": 44383239
+        },
+        {
+          "index": 10,
+          "canonical_name": "LLwrLidUp",
+          "name_rva": 47100880,
+          "table_record_rva": 94375840,
+          "initializer_instruction_rva": 44383265
+        },
+        {
+          "index": 11,
+          "canonical_name": "LLwrLipDn",
+          "name_rva": 47100896,
+          "table_record_rva": 94375856,
+          "initializer_instruction_rva": 44383291
+        },
+        {
+          "index": 12,
+          "canonical_name": "LLwrLipUp",
+          "name_rva": 47100912,
+          "table_record_rva": 94375872,
+          "initializer_instruction_rva": 44383317
+        },
+        {
+          "index": 13,
+          "canonical_name": "LMidBrowDn",
+          "name_rva": 47100928,
+          "table_record_rva": 94375888,
+          "initializer_instruction_rva": 44383343
+        },
+        {
+          "index": 14,
+          "canonical_name": "LMidBrowUp",
+          "name_rva": 47100944,
+          "table_record_rva": 94375904,
+          "initializer_instruction_rva": 44383369
+        },
+        {
+          "index": 15,
+          "canonical_name": "LNoseUp",
+          "name_rva": 47100960,
+          "table_record_rva": 94375920,
+          "initializer_instruction_rva": 44383395
+        },
+        {
+          "index": 16,
+          "canonical_name": "LOutBrowDn",
+          "name_rva": 47100968,
+          "table_record_rva": 94375936,
+          "initializer_instruction_rva": 44383421
+        },
+        {
+          "index": 17,
+          "canonical_name": "LSmile",
+          "name_rva": 47100980,
+          "table_record_rva": 94375952,
+          "initializer_instruction_rva": 44383447
+        },
+        {
+          "index": 18,
+          "canonical_name": "LUprLidDn",
+          "name_rva": 47100992,
+          "table_record_rva": 94375968,
+          "initializer_instruction_rva": 44383473
+        },
+        {
+          "index": 19,
+          "canonical_name": "LUprLidUp",
+          "name_rva": 47101008,
+          "table_record_rva": 94375984,
+          "initializer_instruction_rva": 44383499
+        },
+        {
+          "index": 20,
+          "canonical_name": "LUprLipDn",
+          "name_rva": 47101024,
+          "table_record_rva": 94376000,
+          "initializer_instruction_rva": 44383532
+        },
+        {
+          "index": 21,
+          "canonical_name": "LUprLipUp",
+          "name_rva": 47101040,
+          "table_record_rva": 94376016,
+          "initializer_instruction_rva": 44383551
+        },
+        {
+          "index": 22,
+          "canonical_name": "LwrLipFunnel",
+          "name_rva": 47101056,
+          "table_record_rva": 94376032,
+          "initializer_instruction_rva": 44383577
+        },
+        {
+          "index": 23,
+          "canonical_name": "LwrLipRollIn",
+          "name_rva": 47101072,
+          "table_record_rva": 94376048,
+          "initializer_instruction_rva": 44383603
+        },
+        {
+          "index": 24,
+          "canonical_name": "LwrLipRollOut",
+          "name_rva": 47101088,
+          "table_record_rva": 94376064,
+          "initializer_instruction_rva": 44383629
+        },
+        {
+          "index": 25,
+          "canonical_name": "Pucker",
+          "name_rva": 47101104,
+          "table_record_rva": 94376080,
+          "initializer_instruction_rva": 44383655
+        },
+        {
+          "index": 26,
+          "canonical_name": "RBrowOutUp",
+          "name_rva": 47101112,
+          "table_record_rva": 94376096,
+          "initializer_instruction_rva": 44383681
+        },
+        {
+          "index": 27,
+          "canonical_name": "RCheekUp",
+          "name_rva": 47101128,
+          "table_record_rva": 94376112,
+          "initializer_instruction_rva": 44383707
+        },
+        {
+          "index": 28,
+          "canonical_name": "RFrown",
+          "name_rva": 47101140,
+          "table_record_rva": 94376128,
+          "initializer_instruction_rva": 44383733
+        },
+        {
+          "index": 29,
+          "canonical_name": "RJaw",
+          "name_rva": 47101148,
+          "table_record_rva": 94376144,
+          "initializer_instruction_rva": 44383759
+        },
+        {
+          "index": 30,
+          "canonical_name": "RLipCornerIn",
+          "name_rva": 47101160,
+          "table_record_rva": 94376160,
+          "initializer_instruction_rva": 44383785
+        },
+        {
+          "index": 31,
+          "canonical_name": "RLipCornerOut",
+          "name_rva": 47101176,
+          "table_record_rva": 94376176,
+          "initializer_instruction_rva": 44383811
+        },
+        {
+          "index": 32,
+          "canonical_name": "RLwrLidDn",
+          "name_rva": 47101192,
+          "table_record_rva": 94376192,
+          "initializer_instruction_rva": 44383837
+        },
+        {
+          "index": 33,
+          "canonical_name": "RLwrLidUp",
+          "name_rva": 47101208,
+          "table_record_rva": 94376208,
+          "initializer_instruction_rva": 44383863
+        },
+        {
+          "index": 34,
+          "canonical_name": "RLwrLipDn",
+          "name_rva": 47101224,
+          "table_record_rva": 94376224,
+          "initializer_instruction_rva": 44383889
+        },
+        {
+          "index": 35,
+          "canonical_name": "RLwrLipUp",
+          "name_rva": 47101240,
+          "table_record_rva": 94376240,
+          "initializer_instruction_rva": 44383915
+        },
+        {
+          "index": 36,
+          "canonical_name": "RMidBrowDn",
+          "name_rva": 47101256,
+          "table_record_rva": 94376256,
+          "initializer_instruction_rva": 44383941
+        },
+        {
+          "index": 37,
+          "canonical_name": "RMidBrowUp",
+          "name_rva": 47101272,
+          "table_record_rva": 94376272,
+          "initializer_instruction_rva": 44383967
+        },
+        {
+          "index": 38,
+          "canonical_name": "RNoseUp",
+          "name_rva": 47101288,
+          "table_record_rva": 94376288,
+          "initializer_instruction_rva": 44383993
+        },
+        {
+          "index": 39,
+          "canonical_name": "ROutBrowDn",
+          "name_rva": 47101296,
+          "table_record_rva": 94376304,
+          "initializer_instruction_rva": 44384019
+        },
+        {
+          "index": 40,
+          "canonical_name": "RSmile",
+          "name_rva": 47101308,
+          "table_record_rva": 94376320,
+          "initializer_instruction_rva": 44384052
+        },
+        {
+          "index": 41,
+          "canonical_name": "RUprLidDn",
+          "name_rva": 47101320,
+          "table_record_rva": 94376336,
+          "initializer_instruction_rva": 44384071
+        },
+        {
+          "index": 42,
+          "canonical_name": "RUprLidUp",
+          "name_rva": 47101336,
+          "table_record_rva": 94376352,
+          "initializer_instruction_rva": 44384097
+        },
+        {
+          "index": 43,
+          "canonical_name": "RUprLipDn",
+          "name_rva": 47101352,
+          "table_record_rva": 94376368,
+          "initializer_instruction_rva": 44384123
+        },
+        {
+          "index": 44,
+          "canonical_name": "RUprLipUp",
+          "name_rva": 47101368,
+          "table_record_rva": 94376384,
+          "initializer_instruction_rva": 44384149
+        },
+        {
+          "index": 45,
+          "canonical_name": "StickyLips",
+          "name_rva": 47101384,
+          "table_record_rva": 94376400,
+          "initializer_instruction_rva": 44384175
+        },
+        {
+          "index": 46,
+          "canonical_name": "UprLipFunnel",
+          "name_rva": 47101400,
+          "table_record_rva": 94376416,
+          "initializer_instruction_rva": 44384201
+        },
+        {
+          "index": 47,
+          "canonical_name": "UprLipRollIn",
+          "name_rva": 47101416,
+          "table_record_rva": 94376432,
+          "initializer_instruction_rva": 44384227
+        },
+        {
+          "index": 48,
+          "canonical_name": "UprLipRollOut",
+          "name_rva": 47101432,
+          "table_record_rva": 94376448,
+          "initializer_instruction_rva": 44384253
+        },
+        {
+          "index": 49,
+          "canonical_name": "Tongue",
+          "name_rva": 47101448,
+          "table_record_rva": 94376464,
+          "initializer_instruction_rva": 44384279
+        },
+        {
+          "index": 50,
+          "canonical_name": "LookUp",
+          "name_rva": 46528340,
+          "table_record_rva": 94376480,
+          "initializer_instruction_rva": 44384305
+        },
+        {
+          "index": 51,
+          "canonical_name": "LookDown",
+          "name_rva": 46528296,
+          "table_record_rva": 94376496,
+          "initializer_instruction_rva": 44384331
+        },
+        {
+          "index": 52,
+          "canonical_name": "LookLeft",
+          "name_rva": 46528312,
+          "table_record_rva": 94376512,
+          "initializer_instruction_rva": 44384357
+        },
+        {
+          "index": 53,
+          "canonical_name": "LookRight",
+          "name_rva": 46528328,
+          "table_record_rva": 94376528,
+          "initializer_instruction_rva": 44384383
+        }
+      ]
+    },
+    "ae-1.11.240-public-ip-pdocvpmd": {
+      "binary": {
+        "name": "Fallout4 (1).exe",
+        "sha256": "061c1ab3738612dbc46d748f02c27795a1003501c90c15d1e649d8a07fcbbb4e",
+        "size": 55343016,
+        "version": "1.11.240.0",
+        "image_base": "0x140000000"
+      },
+      "initializer_rva": "0x1074c0",
+      "table_rva": "0x3216e10",
+      "table_stride": "0x10",
+      "channel_count": 54,
+      "channels": [
+        {
+          "index": 0,
+          "canonical_name": "BrowSqueeze",
+          "name_rva": 38824920,
+          "table_record_rva": 52522512,
+          "initializer_instruction_rva": 1078468
+        },
+        {
+          "index": 1,
+          "canonical_name": "JawFwd",
+          "name_rva": 38824932,
+          "table_record_rva": 52522528,
+          "initializer_instruction_rva": 1078487
+        },
+        {
+          "index": 2,
+          "canonical_name": "JawOpen",
+          "name_rva": 38824944,
+          "table_record_rva": 52522544,
+          "initializer_instruction_rva": 1078513
+        },
+        {
+          "index": 3,
+          "canonical_name": "LBrowOutUp",
+          "name_rva": 38824952,
+          "table_record_rva": 52522560,
+          "initializer_instruction_rva": 1078539
+        },
+        {
+          "index": 4,
+          "canonical_name": "LCheekUp",
+          "name_rva": 38824968,
+          "table_record_rva": 52522576,
+          "initializer_instruction_rva": 1078565
+        },
+        {
+          "index": 5,
+          "canonical_name": "LFrown",
+          "name_rva": 38824980,
+          "table_record_rva": 52522592,
+          "initializer_instruction_rva": 1078591
+        },
+        {
+          "index": 6,
+          "canonical_name": "LJaw",
+          "name_rva": 38824988,
+          "table_record_rva": 52522608,
+          "initializer_instruction_rva": 1078617
+        },
+        {
+          "index": 7,
+          "canonical_name": "LLipCornerIn",
+          "name_rva": 38825000,
+          "table_record_rva": 52522624,
+          "initializer_instruction_rva": 1078643
+        },
+        {
+          "index": 8,
+          "canonical_name": "LLipCornerOut",
+          "name_rva": 38825016,
+          "table_record_rva": 52522640,
+          "initializer_instruction_rva": 1078669
+        },
+        {
+          "index": 9,
+          "canonical_name": "LLwrLidDn",
+          "name_rva": 38825032,
+          "table_record_rva": 52522656,
+          "initializer_instruction_rva": 1078695
+        },
+        {
+          "index": 10,
+          "canonical_name": "LLwrLidUp",
+          "name_rva": 38825048,
+          "table_record_rva": 52522672,
+          "initializer_instruction_rva": 1078721
+        },
+        {
+          "index": 11,
+          "canonical_name": "LLwrLipDn",
+          "name_rva": 38825064,
+          "table_record_rva": 52522688,
+          "initializer_instruction_rva": 1078747
+        },
+        {
+          "index": 12,
+          "canonical_name": "LLwrLipUp",
+          "name_rva": 38825080,
+          "table_record_rva": 52522704,
+          "initializer_instruction_rva": 1078773
+        },
+        {
+          "index": 13,
+          "canonical_name": "LMidBrowDn",
+          "name_rva": 38825096,
+          "table_record_rva": 52522720,
+          "initializer_instruction_rva": 1078799
+        },
+        {
+          "index": 14,
+          "canonical_name": "LMidBrowUp",
+          "name_rva": 38825112,
+          "table_record_rva": 52522736,
+          "initializer_instruction_rva": 1078825
+        },
+        {
+          "index": 15,
+          "canonical_name": "LNoseUp",
+          "name_rva": 38825128,
+          "table_record_rva": 52522752,
+          "initializer_instruction_rva": 1078851
+        },
+        {
+          "index": 16,
+          "canonical_name": "LOutBrowDn",
+          "name_rva": 38825136,
+          "table_record_rva": 52522768,
+          "initializer_instruction_rva": 1078877
+        },
+        {
+          "index": 17,
+          "canonical_name": "LSmile",
+          "name_rva": 38825148,
+          "table_record_rva": 52522784,
+          "initializer_instruction_rva": 1078903
+        },
+        {
+          "index": 18,
+          "canonical_name": "LUprLidDn",
+          "name_rva": 38825160,
+          "table_record_rva": 52522800,
+          "initializer_instruction_rva": 1078929
+        },
+        {
+          "index": 19,
+          "canonical_name": "LUprLidUp",
+          "name_rva": 38825176,
+          "table_record_rva": 52522816,
+          "initializer_instruction_rva": 1078955
+        },
+        {
+          "index": 20,
+          "canonical_name": "LUprLipDn",
+          "name_rva": 38825192,
+          "table_record_rva": 52522832,
+          "initializer_instruction_rva": 1078981
+        },
+        {
+          "index": 21,
+          "canonical_name": "LUprLipUp",
+          "name_rva": 38825208,
+          "table_record_rva": 52522848,
+          "initializer_instruction_rva": 1079007
+        },
+        {
+          "index": 22,
+          "canonical_name": "LwrLipFunnel",
+          "name_rva": 38825224,
+          "table_record_rva": 52522864,
+          "initializer_instruction_rva": 1079033
+        },
+        {
+          "index": 23,
+          "canonical_name": "LwrLipRollIn",
+          "name_rva": 38825240,
+          "table_record_rva": 52522880,
+          "initializer_instruction_rva": 1079059
+        },
+        {
+          "index": 24,
+          "canonical_name": "LwrLipRollOut",
+          "name_rva": 38825256,
+          "table_record_rva": 52522896,
+          "initializer_instruction_rva": 1079085
+        },
+        {
+          "index": 25,
+          "canonical_name": "Pucker",
+          "name_rva": 38825272,
+          "table_record_rva": 52522912,
+          "initializer_instruction_rva": 1079111
+        },
+        {
+          "index": 26,
+          "canonical_name": "RBrowOutUp",
+          "name_rva": 38825280,
+          "table_record_rva": 52522928,
+          "initializer_instruction_rva": 1079137
+        },
+        {
+          "index": 27,
+          "canonical_name": "RCheekUp",
+          "name_rva": 38825296,
+          "table_record_rva": 52522944,
+          "initializer_instruction_rva": 1079163
+        },
+        {
+          "index": 28,
+          "canonical_name": "RFrown",
+          "name_rva": 38825308,
+          "table_record_rva": 52522960,
+          "initializer_instruction_rva": 1079189
+        },
+        {
+          "index": 29,
+          "canonical_name": "RJaw",
+          "name_rva": 38825316,
+          "table_record_rva": 52522976,
+          "initializer_instruction_rva": 1079215
+        },
+        {
+          "index": 30,
+          "canonical_name": "RLipCornerIn",
+          "name_rva": 38825328,
+          "table_record_rva": 52522992,
+          "initializer_instruction_rva": 1079241
+        },
+        {
+          "index": 31,
+          "canonical_name": "RLipCornerOut",
+          "name_rva": 38825344,
+          "table_record_rva": 52523008,
+          "initializer_instruction_rva": 1079267
+        },
+        {
+          "index": 32,
+          "canonical_name": "RLwrLidDn",
+          "name_rva": 38825360,
+          "table_record_rva": 52523024,
+          "initializer_instruction_rva": 1079293
+        },
+        {
+          "index": 33,
+          "canonical_name": "RLwrLidUp",
+          "name_rva": 38825376,
+          "table_record_rva": 52523040,
+          "initializer_instruction_rva": 1079319
+        },
+        {
+          "index": 34,
+          "canonical_name": "RLwrLipDn",
+          "name_rva": 38825392,
+          "table_record_rva": 52523056,
+          "initializer_instruction_rva": 1079345
+        },
+        {
+          "index": 35,
+          "canonical_name": "RLwrLipUp",
+          "name_rva": 38825408,
+          "table_record_rva": 52523072,
+          "initializer_instruction_rva": 1079371
+        },
+        {
+          "index": 36,
+          "canonical_name": "RMidBrowDn",
+          "name_rva": 38825424,
+          "table_record_rva": 52523088,
+          "initializer_instruction_rva": 1079397
+        },
+        {
+          "index": 37,
+          "canonical_name": "RMidBrowUp",
+          "name_rva": 38825440,
+          "table_record_rva": 52523104,
+          "initializer_instruction_rva": 1079423
+        },
+        {
+          "index": 38,
+          "canonical_name": "RNoseUp",
+          "name_rva": 38825456,
+          "table_record_rva": 52523120,
+          "initializer_instruction_rva": 1079449
+        },
+        {
+          "index": 39,
+          "canonical_name": "ROutBrowDn",
+          "name_rva": 38825464,
+          "table_record_rva": 52523136,
+          "initializer_instruction_rva": 1079475
+        },
+        {
+          "index": 40,
+          "canonical_name": "RSmile",
+          "name_rva": 38825476,
+          "table_record_rva": 52523152,
+          "initializer_instruction_rva": 1079501
+        },
+        {
+          "index": 41,
+          "canonical_name": "RUprLidDn",
+          "name_rva": 38825488,
+          "table_record_rva": 52523168,
+          "initializer_instruction_rva": 1079527
+        },
+        {
+          "index": 42,
+          "canonical_name": "RUprLidUp",
+          "name_rva": 38825504,
+          "table_record_rva": 52523184,
+          "initializer_instruction_rva": 1079553
+        },
+        {
+          "index": 43,
+          "canonical_name": "RUprLipDn",
+          "name_rva": 38825520,
+          "table_record_rva": 52523200,
+          "initializer_instruction_rva": 1079579
+        },
+        {
+          "index": 44,
+          "canonical_name": "RUprLipUp",
+          "name_rva": 38825536,
+          "table_record_rva": 52523216,
+          "initializer_instruction_rva": 1079605
+        },
+        {
+          "index": 45,
+          "canonical_name": "StickyLips",
+          "name_rva": 38825552,
+          "table_record_rva": 52523232,
+          "initializer_instruction_rva": 1079631
+        },
+        {
+          "index": 46,
+          "canonical_name": "UprLipFunnel",
+          "name_rva": 38825568,
+          "table_record_rva": 52523248,
+          "initializer_instruction_rva": 1079657
+        },
+        {
+          "index": 47,
+          "canonical_name": "UprLipRollIn",
+          "name_rva": 38825584,
+          "table_record_rva": 52523264,
+          "initializer_instruction_rva": 1079683
+        },
+        {
+          "index": 48,
+          "canonical_name": "UprLipRollOut",
+          "name_rva": 38825600,
+          "table_record_rva": 52523280,
+          "initializer_instruction_rva": 1079709
+        },
+        {
+          "index": 49,
+          "canonical_name": "Tongue",
+          "name_rva": 38825616,
+          "table_record_rva": 52523296,
+          "initializer_instruction_rva": 1079735
+        },
+        {
+          "index": 50,
+          "canonical_name": "LookUp",
+          "name_rva": 38260212,
+          "table_record_rva": 52523312,
+          "initializer_instruction_rva": 1079761
+        },
+        {
+          "index": 51,
+          "canonical_name": "LookDown",
+          "name_rva": 38260168,
+          "table_record_rva": 52523328,
+          "initializer_instruction_rva": 1079787
+        },
+        {
+          "index": 52,
+          "canonical_name": "LookLeft",
+          "name_rva": 38260184,
+          "table_record_rva": 52523344,
+          "initializer_instruction_rva": 1079813
+        },
+        {
+          "index": 53,
+          "canonical_name": "LookRight",
+          "name_rva": 38260200,
+          "table_record_rva": 52523360,
+          "initializer_instruction_rva": 1079839
+        }
+      ]
+    }
+  }
+}

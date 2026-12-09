@@ -28,4 +28,27 @@ jobs:
       - name: Whitespace check
         shell: pwsh
         run: |
-          git diff --check HEAD^ HEAD
+          $base = $env:GITHUB_BASE_REF
+          if (-not $base) { $base = "main" }
+          git fetch --no-tags origin $base
+          git diff --check "origin/$base...HEAD"
+
+  python-research-tools:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest numpy
+
+      - name: Run catalog tests
+        run: python -m pytest tests/python -q
+
+      - name: Repository content policy
+        run: python tools/research/check_repository_policy.py

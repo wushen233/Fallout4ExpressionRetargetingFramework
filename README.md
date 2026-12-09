@@ -35,13 +35,19 @@ FERF-01 does not modify native expression arrays, TESNPC morph sliders, FOD
 vertices, or dynamic triangle vertices, and does not call an unverified geometry
 evaluator.
 
+## Documents
+
+- `docs/FERF-STATUS.md` — current branch, evidence, blockers
+- `docs/FERF-ARCHITECTURE.md` — layering and safety boundaries
+- `docs/FERF-ROADMAP.md` — FERF-01 through FERF-08
+- `docs/FERF-01-ACCEPTANCE.md` — criterion-by-criterion status
+- `docs/research/` — independent binary, pipeline, ABI, and reference audits
+
 ## Layout
 
 ```text
 src/core/        Runtime-independent catalog and retargeting logic
-src/plugin/      F4SE plugin entry point and fail-closed runtime gate
-src/runtime/     OG and AE runtime profiles and ABI declarations
-src/diagnostics/ Bounded, default-off diagnostic instrumentation
+src/plugin/      F4SE entry point, fail-closed runtime gate, diagnostics
 tools/research/  Reproducible PE and native-table extraction
 tools/offline_engine/ Unicorn / NumPy native-engine oracle
 tests/           C++ and Python tests
@@ -66,6 +72,13 @@ locked CommonLibF4 profile:
 xmake f -y -m releasedbg --ferf_build_plugin=y
 xmake build -y FERF
 ```
+
+The diagnostic dispatcher hook is disabled by default. Its only configuration
+file is `Data/F4SE/Plugins/FERF/FERF.ini`; enabling it without an isolated test
+profile is not supported.
+
+The plugin declares no Address Library dependency and lists both supported
+runtimes in its F4SE version metadata.
 
 ## Research integrity
 

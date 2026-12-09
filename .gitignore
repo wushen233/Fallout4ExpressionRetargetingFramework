@@ -20,6 +20,7 @@ __pycache__/
 /research-local/
 
 # Local generated outputs
+/data/
 /data/F4SE/Plugins/*.dll
 /data/F4SE/Plugins/*.pdb
 /tools/offline_engine/out/

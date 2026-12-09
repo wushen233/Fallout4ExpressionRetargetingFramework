@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "phase": "FERF-01",
+  "evidence_policy": "RVAs are not portable between runtimes. Every profile is verified independently; no offset arithmetic is accepted.",
+  "runtimes": {
+    "og-1.10.163": {
+      "version": "1.10.163.0",
+      "sha256": "de0d932e3d66d61619c36a2f47678964e1ab7ee4840e7be57b37c0f15c0d5bd1",
+      "size": 65503104,
+      "image_base": "0x140000000",
+      "binary_equivalence": {
+        "alternate_path": "E:/Workspaces/FO4/vendor/ghidra/inputs/f4/og/Fallout4.exe.unpacked.exe",
+        "alternate_sha256": "c53500f71ae7e9151183a67010d7959831fa48d75327b8c7a2e825ce4ec382dd",
+        "alternate_size": 65503232,
+        "text_differing_bytes": 2,
+        "identical_sections": [
+          ".interpr",
+          ".rdata",
+          ".data",
+          ".pdata",
+          ".tls",
+          ".rsrc",
+          ".reloc",
+          ".bind"
+        ],
+        "note": "The two OG images differ by two .text bytes near file offsets 0x1480ABB and 0x1480B7B. No audited RVA differs."
+      },
+      "functions": {
+        "ApplyMorphs": {
+          "rva": "0x683C90",
+          "prologue": "48895c240848896c2410488974241857",
+          "returns_value": false,
+          "evidence": "VERIFIED_STATIC",
+          "calls": {
+            "0x683D3F": "primary-accessor",
+            "0x683D5F": "secondary-accessor",
+            "0x683DFB": "geometry-evaluator"
+          },
+          "epilogue_rva": "0x683E34"
+        },
+        "BatchWrapper": {
+          "rva": "0x685C80",
+          "frame_size": "0x1f0",
+          "indices_buffer_rva": "stack:rsp+0x30",
+          "weights_buffer_rva": "stack:rsp+0x110",
+          "capacity": 54,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "BatchCall": {
+          "rva": "0x685E0E",
+          "bytes": "e87ddeffff",
+          "target": "0x683C90"
+        },
+        "SingleWrapper": {
+          "rva": "0x685E30",
+          "frame_size": "0x40",
+          "capacity": 1,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "SingleCall": {
+          "rva": "0x685EA2",
+          "bytes": "e8e9ddffff",
+          "target": "0x683C90"
+        },
+        "NamedApply": {
+          "rva": "0x683BE0",
+          "returns_bool": true,
+          "calls": {
+            "0x683C1B": "named-lookup",
+            "0x683C46": "fod-evaluator",
+            "0x683C5A": "geometry-evaluator"
+          },
+          "fifth_argument_role": "boolean mode selects FOD evaluator when non-zero, geometry evaluator when zero",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "NamedLookup": {
+          "rva": "0x684010",
+          "index_table_offset": "0x10",
+          "index_bytes_offset": "0x98",
+          "record_count_offset": "0xa0",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "GeometryEvaluator": {
+          "rva": "0x682290",
+          "abi": "count=ECX, records=RDX, auxiliaryRecords=R8, weights=R9, geometry=[rsp+0x20]",
+          "evidence": "VERIFIED_STATIC",
+          "epilogue_rva": "0x68256C"
+        },
+        "FodEvaluator": {
+          "rva": "0x682580",
+          "abi": "count=ECX, records=RDX, weights=R8, geometry=R9",
+          "weight_range": "[-1.0, 1.0]",
+          "record_type_filter": "byte [record+0x8] == 0",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "DiffEvaluator": {
+          "rva": "0x682A90",
+          "scale_offset": "0x28",
+          "packed_or_base_count_offset": "0x2c",
+          "model_vertex_count_offset": "0x30",
+          "run_count_offset": "0x34",
+          "data_pointer_offset": "0x10",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "PrimaryAccessor": {
+          "rva": "0x29347A0",
+          "count_offset": "0x10",
+          "array_offset": "0x0",
+          "record_stride": "0x38",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "SecondaryAccessor": {
+          "rva": "0x2934A70",
+          "count_offset": "0x28",
+          "array_offset": "0x18",
+          "record_stride": "0x30",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "Registration": {
+          "rva": "0x6833E0",
+          "name_cap_instruction_rva": "0x683484",
+          "name_cap": 176,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "AnimationNamesInitializer": {
+          "rva": "0x2A53B20",
+          "table_rva": "0x5A00F00",
+          "record_stride": "0x10",
+          "channel_count": 54,
+          "evidence": "VERIFIED_STATIC"
+        }
+      },
+      "weight_gate": {
+        "batch_wrapper": "0 < weight <= 1.0",
+        "evidence": "VERIFIED_STATIC: comiss against 0.0 and the 1.0 constant at RVA 0x2C48D60"
+      }
+    },
+    "ae-1.11.240": {
+      "version": "1.11.240.0",
+      "sha256": "061c1ab3738612dbc46d748f02c27795a1003501c90c15d1e649d8a07fcbbb4e",
+      "recorded_owner_sha256": "fdcef37ac1230af6d0b0050eb2142b139ef3a867b37b9211fb6edfcc646072f8",
+      "recorded_owner_sha256_matches": false,
+      "size": 55343016,
+      "image_base": "0x140000000",
+      "note": "Two independent local copies (Downloads and vendor/ghidra/inputs/f4/240) have identical SHA-256; the historical fdcef37 hash is not reproducible from either copy.",
+      "functions": {
+        "ApplyMorphs": {
+          "rva": "0x6E6980",
+          "prologue": "48895c240848896c2410488974241857",
+          "returns_value": false,
+          "evidence": "VERIFIED_STATIC",
+          "calls": {
+            "0x6E6A32": "primary-accessor",
+            "0x6E6A52": "secondary-accessor",
+            "0x6E6AE9": "geometry-evaluator"
+          },
+          "epilogue_rva": "0x6E6B22"
+        },
+        "BatchWrapper": {
+          "rva": "0x6E8920",
+          "frame_size": "0x1f0",
+          "indices_buffer_rva": "stack:rsp+0x30",
+          "weights_buffer_rva": "stack:rsp+0x110",
+          "capacity": 54,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "BatchCall": {
+          "rva": "0x6E8CDB",
+          "bytes": "e8a0dcffff",
+          "target": "0x6E6980"
+        },
+        "SingleWrapper": {
+          "rva": "0x6E8CF0",
+          "frame_size": "0x38",
+          "capacity": 1,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "SingleCall": {
+          "rva": "0x6E8D62",
+          "bytes": "e819dcffff",
+          "target": "0x6E6980"
+        },
+        "NamedApply": {
+          "rva": "0x6E6840",
+          "inline_lookup_range": "0x6E6890-0x6E6913",
+          "returns_bool": true,
+          "calls": {
+            "0x6E68BE": "primary-accessor",
+            "0x6E68DE": "secondary-accessor",
+            "0x6E693C": "fod-evaluator",
+            "0x6E6953": "geometry-evaluator"
+          },
+          "fifth_argument_role": "boolean mode selects FOD evaluator when non-zero, geometry evaluator when zero",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "NamedLookup": {
+          "rva": "0x6E6DB0",
+          "index_table_offset": "0x10",
+          "index_bytes_offset": "0x98",
+          "record_count_offset": "0xa0",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "GeometryEvaluator": {
+          "rva": "0x6E53F0",
+          "abi": "count=ECX, records=RDX, auxiliaryRecords=R8, weights=R9, geometry=[rsp+0x20]",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "FodEvaluator": {
+          "rva": "0x6E5780",
+          "abi": "count=ECX, records=RDX, weights=R8, geometry=R9",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "DiffEvaluator": {
+          "rva": "0x6E58A0",
+          "scale_offset": "0x28",
+          "packed_or_base_count_offset": "0x2c",
+          "model_vertex_count_offset": "0x30",
+          "run_count_offset": "0x34",
+          "data_pointer_offset": "0x10",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "PrimaryAccessor": {
+          "rva": "0x22BC070",
+          "count_offset": "0x10",
+          "array_offset": "0x0",
+          "record_stride": "0x38",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "SecondaryAccessor": {
+          "rva": "0x22BC300",
+          "count_offset": "0x28",
+          "array_offset": "0x18",
+          "record_stride": "0x30",
+          "evidence": "VERIFIED_STATIC"
+        },
+        "Registration": {
+          "rva": "0x6E6090",
+          "name_cap_instruction_rva": "0x6E6138",
+          "name_cap": 176,
+          "evidence": "VERIFIED_STATIC"
+        },
+        "AnimationNamesInitializer": {
+          "rva": "0x1074C0",
+          "table_rva": "0x3216E10",
+          "record_stride": "0x10",
+          "channel_count": 54,
+          "evidence": "VERIFIED_STATIC"
+        }
+      },
+      "weight_gate": {
+        "batch_wrapper": "0 < weight <= 1.0",
+        "evidence": "VERIFIED_STATIC: comiss against 0.0 and the 1.0 constant at RVA 0x2929458"
+      }
+    }
+  },
+  "morph_record_abi": {
+    "primary": {
+      "record_stride": "0x38",
+      "known_fields": {
+        "0x00": "name handle",
+        "0x08": "record type byte",
+        "0x10": "compressed delta data pointer",
+        "0x20": "data-present flag",
+        "0x28": "delta scale",
+        "0x2c": "packed/base vertex count",
+        "0x30": "model vertex count",
+        "0x34": "run count"
+      }
+    },
+    "secondary": {
+      "record_stride": "0x30",
+      "note": "The secondary accessor uses a different stride; do not apply the primary 0x38 layout to secondary records."
+    },
+    "tables": {
+      "0x00": "primary record array",
+      "0x10": "primary count",
+      "0x18": "secondary record array",
+      "0x28": "secondary count"
+    }
+  },
+  "index_domain": {
+    "0-175": "primary table",
+    "176-254": "secondary table, index-176",
+    "255": "exclusive upper bound; no record",
+    "evidence": "VERIFIED_STATIC in NamedLookup and ApplyMorphs branches"
+  },
+  "address_library": {
+    "status": "UNKNOWN",
+    "note": "No local Address Library database was available. CommonLibF4 exposes IDs for BSFaceGenAnimationData::Update (3139/2209139) and UpdateMorphsFromLip (1550953/2209124), but no IDs for the audited ApplyMorphs/accessor/registration functions."
+  }
+}
