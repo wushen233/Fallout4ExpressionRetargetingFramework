@@ -215,7 +215,19 @@ namespace ferf::diagnostics
                     a_site.original.data(),
                     a_site.original.size()) == 0;
             DWORD ignored = 0;
-            VirtualProtect(reinterpret_cast<void*>(a_site.callSite), kHookSize, oldProtect, &ignored);
+            if (!VirtualProtect(
+                    reinterpret_cast<void*>(a_site.callSite),
+                    kHookSize,
+                    oldProtect,
+                    &ignored)) {
+                // The instruction bytes are restored; use a safe executable
+                // fallback if the original protection cannot be re-applied.
+                VirtualProtect(
+                    reinterpret_cast<void*>(a_site.callSite),
+                    kHookSize,
+                    PAGE_EXECUTE_READ,
+                    &ignored);
+            }
             a_site.patched = !restored;
             return restored;
         }
@@ -337,16 +349,28 @@ namespace ferf::diagnostics
             if (!g_batch.patched) {
                 VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
                 VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
+            } else {
+                // The batch site may still point at this trampoline. Keep it
+                // alive; the unused single trampoline can be released.
+                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
             }
             return false;
         }
         if (!PatchCall(singleSite, singleTrampoline, applyMorphs, g_single, a_reason)) {
-            if (g_single.patched) {
-                a_reason += "; single CALL site could not be restored";
-                return false;
+            const bool singleStillPatched = g_single.patched;
+            const bool batchRestored = RestoreCall(g_batch);
+            if (singleStillPatched) {
+                a_reason += "; single CALL site remains patched";
             }
-            if (!RestoreCall(g_batch)) {
-                a_reason += "; failed to restore the batch CALL site";
+            if (!batchRestored) {
+                a_reason += "; batch CALL site remains patched";
+            }
+            if (singleStillPatched || !batchRestored) {
+                // Keep any trampoline a still-patched site may reference;
+                // free only the allocation proven unused.
+                if (batchRestored) {
+                    VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
+                }
                 return false;
             }
             VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);

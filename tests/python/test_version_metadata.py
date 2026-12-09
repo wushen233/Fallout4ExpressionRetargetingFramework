@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -34,10 +36,18 @@ def test_plugin_metadata_template_is_dual_runtime_and_rva_based() -> None:
     assert "UsesAddressLibrary(${COMMONLIBF4_OPTION_ADDRESS_LIBRARY})" in template
 
 
+def test_xmake_selects_metadata_options() -> None:
+    xmake = (ROOT / "xmake.lua").read_text(encoding="utf-8")
+    assert "plugin_template" in xmake
+    assert "sig_scanning = false" in xmake
+    assert "address_library = false" in xmake
+    assert "layout_dependent = true" in xmake
+
+
 def test_generated_plugin_metadata_when_present() -> None:
     generated = list(ROOT.glob("build/.gens/FERF/**/commonlibf4-plugin.cpp"))
     if not generated:
-        return
+        pytest.skip("FERF plugin was not built in this environment")
     text = generated[0].read_text(encoding="utf-8")
     assert "UsesAddressLibrary(false)" in text
     assert "UsesAddressLibraryNG(false)" in text

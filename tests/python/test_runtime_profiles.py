@@ -105,6 +105,10 @@ def test_actual_binaries_match_catalog() -> None:
         runtime = extract(path, initializer, table)
         expected_names = public_catalog["names"]
         assert [item["canonical_name"] for item in runtime["channels"]] == expected_names
+        expected_binary = catalog["runtimes"][runtime_name]
+        assert runtime["binary"]["sha256"] == expected_binary["sha256"]
+        assert runtime["binary"]["version"] == expected_binary["version"]
+        assert runtime["binary"]["size"] == expected_binary["size"]
 
         functions = catalog["runtimes"][runtime_name]["functions"]
         pe = load_pe(path)
