@@ -110,6 +110,15 @@ namespace ferf::diagnostics
                 a_reason = "trampoline write verification failed";
                 return false;
             }
+            DWORD oldProtect = 0;
+            if (!VirtualProtect(
+                    reinterpret_cast<void*>(a_trampoline),
+                    kTrampolineSize,
+                    PAGE_EXECUTE_READ,
+                    &oldProtect)) {
+                a_reason = "trampoline could not be made read-execute";
+                return false;
+            }
             return true;
         }
 
