@@ -28,7 +28,10 @@ jobs:
       - name: Whitespace check
         shell: pwsh
         run: |
-          git diff --check HEAD^ HEAD
+          $base = $env:GITHUB_BASE_REF
+          if (-not $base) { $base = "main" }
+          git fetch --no-tags origin $base
+          git diff --check "origin/$base...HEAD"
 
   python-research-tools:
     runs-on: windows-latest
