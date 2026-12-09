@@ -10,9 +10,11 @@ FERF-01 — Foundation and dual-runtime native expression research.
 - Default branch: `main`
 - Development branch: `feature/ferf-01-foundation`
 - Local path: `E:/Workspaces/FO4/projects/Fallout4ExpressionRetargetingFramework`
+- Draft PR: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/1`
+- CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
-Exact commit and CI status are recorded in the FERF-01 handoff after the final
-push; this file must be updated if the branch moves.
+The exact handoff commit is the PR head at the final FERF-01 handoff; verify it
+with `git rev-parse HEAD` on the branch.
 
 ## Completed
 
