@@ -25,6 +25,8 @@ push; this file must be updated if the branch moves.
 - Geometry Evaluator 5-argument ABI and dynamic-buffer access documented.
 - Fail-closed diagnostic `FERF.dll` built locally against locked CommonLibF4 and
   VS2022.
+- Plugin metadata declares no Address Library usage and lists OG 1.10.163 plus
+  AE 1.11.240 as compatible versions.
 - Runtime-independent retargeting graph with unit tests.
 - HeadMorphLimit synthetic replay: 542/542 records, 551/551 compaction probes,
   12/12 accessor probes, 54/54 representative weights, float32 max error 0.0.

@@ -11,7 +11,6 @@ namespace ferf::diagnostics
     struct Config
     {
         bool enableDispatcherHook = false;
-        std::uint32_t sampleEvery = 60;
     };
 
     [[nodiscard]] Config LoadConfig();

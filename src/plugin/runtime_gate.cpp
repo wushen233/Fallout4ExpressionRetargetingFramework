@@ -57,8 +57,11 @@ namespace ferf::runtime
             if (info.State != MEM_COMMIT) {
                 return false;
             }
+            if ((info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+                return false;
+            }
             const auto protect = info.Protect & 0xFF;
-            if (protect == PAGE_NOACCESS || protect == PAGE_GUARD) {
+            if (protect == PAGE_EXECUTE) {
                 return false;
             }
             const auto regionEnd = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;

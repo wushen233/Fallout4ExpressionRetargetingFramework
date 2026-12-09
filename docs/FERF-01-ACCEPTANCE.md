@@ -23,7 +23,7 @@
 | 19 | Stable basis / geometry contract | PASS (negative result) | verified additive evaluator; weight 0 is not neutral; native reset point still unknown |
 | 20 | HeadMorphLimit reproduction | PASS with historical caveat | 542/542 synthetic replay, 551/551 compaction, 12/12 accessors, max error 0.0; original 9a14/Chocolat assets unavailable |
 | 21 | Offline harness | PASS for DIFF/compaction; FERF evaluator oracle pending | HeadMorphLimit Unicorn harness reproduced; Native Geometry Evaluator oracle still FERF-02 |
-| 22 | Read-only diagnostic plugin | PASS (build) | `FERF.dll` built; runtime untested |
+| 22 | Read-only diagnostic plugin | PASS (build) | `FERF.dll` built; no Address Library dependency; dual-runtime metadata; runtime untested |
 | 23 | Unsupported runtime refusal | PASS (static) | runtime gate + fail-closed paths |
 | 24 | Hook compatibility inventory | PASS | documented |
 | 25 | Architecture and roadmap | PASS | `docs/FERF-ARCHITECTURE.md`, `FERF-ROADMAP.md` |

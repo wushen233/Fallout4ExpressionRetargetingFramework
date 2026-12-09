@@ -26,8 +26,10 @@ int main()
 {
     FERF_CHECK(ferf::kPluginName == "FERF");
     FERF_CHECK(ferf::kStage == "FERF-01");
+    FERF_CHECK(ferf::PackRuntimeVersion(1, 10, 163) == 0x010A0A30);
+    FERF_CHECK(ferf::PackRuntimeVersion(1, 11, 240) == 0x010B0F00);
     FERF_CHECK(ferf::kOgRuntimeVersion == 0x010A0A30);
-    FERF_CHECK(ferf::kAeRuntimeVersion == 0x01110F00);
+    FERF_CHECK(ferf::kAeRuntimeVersion == 0x010B0F00);
 
     const auto catalog = ferf::GetChannelCatalog();
     FERF_CHECK(catalog.size() == ferf::kNativeChannelCount);

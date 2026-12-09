@@ -20,7 +20,9 @@ addresses must not be transplanted.
 - Installing two independent detours on one CALL site is not compatible.
 - TRIEMF verifies the original CALL target before writing, but its installer is
   not transactional: there is no rollback and no exception handling. FERF's
-  diagnostic installer pre-verifies both sites and restores both on failure.
+  diagnostic installer pre-verifies both sites, allocates its own near
+  trampolines, and attempts to restore both on failure. A failed restore is
+  reported explicitly; it is not called a clean rollback.
 - The correct long-term answer is a shared FaceGen dispatch bridge with ordered
   consumers, not deleting the original target check or stacking patches.
 - HeadMorphLimit's OG site is different, but its name lookup and FERF's record

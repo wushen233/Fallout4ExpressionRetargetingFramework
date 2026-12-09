@@ -54,7 +54,7 @@ namespace
             if (ferf::diagnostics::InstallDispatcherHooks(profile, base, reason)) {
                 REX::INFO("[FERF] read-only dispatcher diagnostics installed");
             } else {
-                REX::ERROR("[FERF] dispatcher hook installation rolled back: {}", reason);
+                REX::ERROR("[FERF] dispatcher hook installation failed: {}", reason);
             }
         } else {
             REX::INFO("[FERF] dispatcher diagnostics disabled by default");

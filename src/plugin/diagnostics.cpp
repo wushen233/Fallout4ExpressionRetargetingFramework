@@ -2,8 +2,6 @@
 
 #include "diagnostics.h"
 
-#include <REL/Trampoline.h>
-
 #include <algorithm>
 #include <cctype>
 
@@ -13,15 +11,16 @@ namespace ferf::diagnostics
     {
         constexpr std::string_view kConfigPath = "Data/F4SE/Plugins/FERF/FERF.ini";
         constexpr std::size_t kHookSize = 5;
+        constexpr std::size_t kTrampolineSize = 14;
 
         struct HookSite
         {
-            std::uintptr_t address = 0;
+            std::uintptr_t callSite = 0;
+            std::uintptr_t trampoline = 0;
             std::array<std::uint8_t, kHookSize> original{};
-            bool valid = false;
+            bool patched = false;
         };
 
-        Config g_config;
         DispatchStats g_stats;
         HookSite g_batch;
         HookSite g_single;
@@ -50,61 +49,166 @@ namespace ferf::diagnostics
             return a_value == "1" || a_value == "true" || a_value == "yes" || a_value == "on";
         }
 
-        [[nodiscard]] bool MakeWritable(std::uintptr_t a_address, std::size_t a_size, DWORD& a_oldProtect)
+        [[nodiscard]] bool AllocateNear(
+            std::uintptr_t a_target,
+            std::uintptr_t& a_trampoline,
+            std::string& a_reason)
         {
-            return VirtualProtect(
-                       reinterpret_cast<void*>(a_address),
-                       a_size,
-                       PAGE_EXECUTE_READWRITE,
-                       &a_oldProtect) != 0;
-        }
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
+            const auto base = a_target & ~(granularity - 1);
+            constexpr std::uintptr_t kMaxDistance = 0x7FFF0000;
 
-        void RestoreProtect(std::uintptr_t a_address, std::size_t a_size, DWORD a_oldProtect)
-        {
-            DWORD ignored = 0;
-            VirtualProtect(reinterpret_cast<void*>(a_address), a_size, a_oldProtect, &ignored);
-        }
-
-        [[nodiscard]] bool PatchCall(std::uintptr_t a_callSite, void* a_detour, HookSite& a_site, std::string& a_reason)
-        {
-            std::memcpy(a_site.original.data(), reinterpret_cast<const void*>(a_callSite), kHookSize);
-            a_site.address = a_callSite;
-            a_site.valid = true;
-
-            auto& trampoline = REL::GetTrampoline();
-            if (trampoline.empty()) {
-                trampoline.create(0x1000);
+            for (std::uintptr_t delta = 0x10000000; delta <= 0x70000000; delta += 0x10000000) {
+                for (const auto direction : { 1, -1 }) {
+                    const auto candidate = direction > 0
+                        ? base + delta
+                        : (base > delta ? base - delta : 0);
+                    if (candidate == 0) {
+                        continue;
+                    }
+                    const auto aligned = candidate & ~(granularity - 1);
+                    auto* memory = static_cast<std::uint8_t*>(VirtualAlloc(
+                        reinterpret_cast<void*>(aligned),
+                        kTrampolineSize,
+                        MEM_RESERVE | MEM_COMMIT,
+                        PAGE_EXECUTE_READWRITE));
+                    if (!memory) {
+                        continue;
+                    }
+                    const auto address = reinterpret_cast<std::uintptr_t>(memory);
+                    const auto distance = address > a_target ? address - a_target : a_target - address;
+                    if (distance <= kMaxDistance) {
+                        a_trampoline = address;
+                        return true;
+                    }
+                    VirtualFree(memory, 0, MEM_RELEASE);
+                }
             }
-            trampoline.write_call<5>(a_callSite, a_detour);
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(a_callSite), kHookSize);
+            a_reason = "no executable trampoline allocation within rel32 range";
+            return false;
+        }
 
-            const auto* patched = reinterpret_cast<const std::uint8_t*>(a_callSite);
-            if (patched[0] != 0xE8 ||
-                std::memcmp(patched, a_site.original.data(), a_site.original.size()) == 0) {
-                a_reason = "CALL patch did not change the call site";
+        [[nodiscard]] bool WriteTrampoline(std::uintptr_t a_trampoline, void* a_detour, std::string& a_reason)
+        {
+            std::array<std::uint8_t, kTrampolineSize> code{};
+            code[0] = 0xFF;
+            code[1] = 0x25;
+            code[2] = 0x00;
+            code[3] = 0x00;
+            code[4] = 0x00;
+            code[5] = 0x00;
+            const auto target = reinterpret_cast<std::uint64_t>(a_detour);
+            std::memcpy(code.data() + 6, &target, sizeof(target));
+            std::memcpy(reinterpret_cast<void*>(a_trampoline), code.data(), code.size());
+            FlushInstructionCache(
+                GetCurrentProcess(),
+                reinterpret_cast<const void*>(a_trampoline),
+                code.size());
+            if (std::memcmp(reinterpret_cast<const void*>(a_trampoline), code.data(), code.size()) != 0) {
+                a_reason = "trampoline write verification failed";
                 return false;
             }
             return true;
         }
 
-        void RestoreCall(HookSite& a_site)
+        [[nodiscard]] bool RestoreCall(HookSite& a_site);
+
+        [[nodiscard]] bool PatchCall(
+            std::uintptr_t a_callSite,
+            std::uintptr_t a_trampoline,
+            std::uintptr_t a_expectedTarget,
+            HookSite& a_site,
+            std::string& a_reason)
         {
-            if (!a_site.valid) {
-                return;
+            std::memcpy(a_site.original.data(), reinterpret_cast<const void*>(a_callSite), kHookSize);
+            if (a_site.original[0] != 0xE8) {
+                a_reason = "CALL site no longer starts with E8";
+                return false;
+            }
+            std::int32_t originalDisplacement = 0;
+            std::memcpy(&originalDisplacement, a_site.original.data() + 1, sizeof(originalDisplacement));
+            const auto originalTarget =
+                a_callSite + kHookSize + static_cast<std::intptr_t>(originalDisplacement);
+            if (originalTarget != a_expectedTarget) {
+                a_reason = "CALL target changed after image verification";
+                return false;
+            }
+
+            const auto displacement =
+                static_cast<std::int64_t>(a_trampoline) -
+                static_cast<std::int64_t>(a_callSite + kHookSize);
+            if (displacement < std::numeric_limits<std::int32_t>::min() ||
+                displacement > std::numeric_limits<std::int32_t>::max()) {
+                a_reason = "trampoline is outside rel32 range";
+                return false;
+            }
+
+            std::array<std::uint8_t, kHookSize> patch{};
+            patch[0] = 0xE8;
+            const auto rel = static_cast<std::int32_t>(displacement);
+            std::memcpy(patch.data() + 1, &rel, sizeof(rel));
+
+            a_site.callSite = a_callSite;
+            a_site.trampoline = a_trampoline;
+
+            DWORD oldProtect = 0;
+            if (!VirtualProtect(
+                    reinterpret_cast<void*>(a_callSite),
+                    kHookSize,
+                    PAGE_EXECUTE_READWRITE,
+                    &oldProtect)) {
+                a_reason = "VirtualProtect failed for CALL site";
+                return false;
+            }
+            std::memcpy(reinterpret_cast<void*>(a_callSite), patch.data(), patch.size());
+            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(a_callSite), kHookSize);
+            a_site.patched = true;
+            const auto patched =
+                std::memcmp(reinterpret_cast<const void*>(a_callSite), patch.data(), patch.size()) == 0;
+            DWORD ignored = 0;
+            VirtualProtect(reinterpret_cast<void*>(a_callSite), kHookSize, oldProtect, &ignored);
+            if (!patched) {
+                a_reason = "CALL patch verification failed";
+                if (!RestoreCall(a_site)) {
+                    a_reason += "; failed to restore the CALL site";
+                }
+                return false;
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool RestoreCall(HookSite& a_site)
+        {
+            if (!a_site.patched) {
+                return true;
             }
             DWORD oldProtect = 0;
-            if (MakeWritable(a_site.address, kHookSize, oldProtect)) {
-                std::memcpy(
-                    reinterpret_cast<void*>(a_site.address),
-                    a_site.original.data(),
-                    a_site.original.size());
-                FlushInstructionCache(
-                    GetCurrentProcess(),
-                    reinterpret_cast<const void*>(a_site.address),
-                    kHookSize);
-                RestoreProtect(a_site.address, kHookSize, oldProtect);
+            if (!VirtualProtect(
+                    reinterpret_cast<void*>(a_site.callSite),
+                    kHookSize,
+                    PAGE_EXECUTE_READWRITE,
+                    &oldProtect)) {
+                return false;
             }
-            a_site.valid = false;
+            std::memcpy(
+                reinterpret_cast<void*>(a_site.callSite),
+                a_site.original.data(),
+                a_site.original.size());
+            FlushInstructionCache(
+                GetCurrentProcess(),
+                reinterpret_cast<const void*>(a_site.callSite),
+                kHookSize);
+            const auto restored =
+                std::memcmp(
+                    reinterpret_cast<const void*>(a_site.callSite),
+                    a_site.original.data(),
+                    a_site.original.size()) == 0;
+            DWORD ignored = 0;
+            VirtualProtect(reinterpret_cast<void*>(a_site.callSite), kHookSize, oldProtect, &ignored);
+            a_site.patched = !restored;
+            return restored;
         }
 
         void OnDispatch(
@@ -114,7 +218,7 @@ namespace ferf::diagnostics
             float* a_weights,
             RE::BSTriShape* a_geometry) noexcept
         {
-            const auto calls = g_stats.calls.fetch_add(1, std::memory_order_relaxed) + 1;
+            g_stats.calls.fetch_add(1, std::memory_order_relaxed);
             g_stats.lastCount.store(a_count, std::memory_order_relaxed);
             auto minimum = g_stats.minCount.load(std::memory_order_relaxed);
             while (a_count < minimum &&
@@ -129,17 +233,6 @@ namespace ferf::diagnostics
                        maximum,
                        a_count,
                        std::memory_order_relaxed)) {
-            }
-
-            if (g_config.sampleEvery != 0 && calls % g_config.sampleEvery == 0 &&
-                a_count != 0 && a_count <= 54 && a_indices != nullptr) {
-                REX::INFO(
-                    "[FERF] dispatcher sample calls={} count={} firstIndex={} lastIndex={} geometry={}",
-                    calls,
-                    a_count,
-                    a_indices[0],
-                    a_indices[a_count - 1],
-                    static_cast<const void*>(a_geometry));
             }
 
             if (g_applyMorphs) {
@@ -185,12 +278,6 @@ namespace ferf::diagnostics
             const auto value = Trim(line.substr(separator + 1));
             if (section == "Diagnostics" && key == "EnableDispatcherHook") {
                 config.enableDispatcherHook = ParseBool(value);
-            } else if (section == "Diagnostics" && key == "SampleEvery") {
-                try {
-                    config.sampleEvery = static_cast<std::uint32_t>(std::stoul(value));
-                } catch (...) {
-                    config.sampleEvery = 60;
-                }
             }
         }
         return config;
@@ -211,22 +298,50 @@ namespace ferf::diagnostics
             return false;
         }
 
-        g_applyMorphs = reinterpret_cast<ApplyMorphsFn>(a_moduleBase + a_profile.applyMorphsRva);
-        if (!PatchCall(
-                a_moduleBase + a_profile.batchCallRva,
-                reinterpret_cast<void*>(&OnDispatch),
-                g_batch,
-                a_reason)) {
-            RestoreCall(g_batch);
+        // F4SE loads plugins before the render loop. The sites are re-read and
+        // byte-verified immediately before each write; threads are not
+        // suspended, so this remains a plugin-load-time operation.
+        const auto batchSite = a_moduleBase + a_profile.batchCallRva;
+        const auto singleSite = a_moduleBase + a_profile.singleCallRva;
+        std::uintptr_t batchTrampoline = 0;
+        std::uintptr_t singleTrampoline = 0;
+        if (!AllocateNear(batchSite, batchTrampoline, a_reason) ||
+            !AllocateNear(singleSite, singleTrampoline, a_reason)) {
+            if (batchTrampoline != 0) {
+                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
+            }
+            if (singleTrampoline != 0) {
+                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
+            }
             return false;
         }
-        if (!PatchCall(
-                a_moduleBase + a_profile.singleCallRva,
-                reinterpret_cast<void*>(&OnDispatch),
-                g_single,
-                a_reason)) {
-            RestoreCall(g_single);
-            RestoreCall(g_batch);
+        if (!WriteTrampoline(batchTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason) ||
+            !WriteTrampoline(singleTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason)) {
+            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
+            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
+            return false;
+        }
+
+        g_applyMorphs = reinterpret_cast<ApplyMorphsFn>(a_moduleBase + a_profile.applyMorphsRva);
+        const auto applyMorphs = a_moduleBase + a_profile.applyMorphsRva;
+        if (!PatchCall(batchSite, batchTrampoline, applyMorphs, g_batch, a_reason)) {
+            if (!g_batch.patched) {
+                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
+                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
+            }
+            return false;
+        }
+        if (!PatchCall(singleSite, singleTrampoline, applyMorphs, g_single, a_reason)) {
+            if (g_single.patched) {
+                a_reason += "; single CALL site could not be restored";
+                return false;
+            }
+            if (!RestoreCall(g_batch)) {
+                a_reason += "; failed to restore the batch CALL site";
+                return false;
+            }
+            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
+            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
             return false;
         }
         g_installed.store(true, std::memory_order_release);

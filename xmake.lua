@@ -45,7 +45,14 @@ if has_config("ferf_build_plugin") then
             name = "FERF",
             author = "wushen233",
             description = "Fallout 4 Expression Retargeting Framework",
-            version = "0.1.0"
+            version = "0.1.0",
+            plugin_template = path.join(os.scriptdir(), "config", "commonlibf4-plugin.cpp.in"),
+            options = {
+                sig_scanning = false,
+                address_library = false,
+                no_struct_use = false,
+                layout_dependent = true
+            }
         })
         add_deps("commonlibf4", "ferf_core")
         add_files("src/plugin/**.cpp")

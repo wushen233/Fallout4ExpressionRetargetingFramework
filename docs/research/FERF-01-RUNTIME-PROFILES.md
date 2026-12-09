@@ -21,8 +21,29 @@ carries its own RVAs, CALL displacements, and evaluator/accessor addresses.
 - Unknown runtime: log, install no hooks, make no engine calls.
 - Known runtime but prologue mismatch: log, install no hooks.
 - Known runtime but either CALL target mismatch: log, install no hooks.
-- Hook patch failure: restore both CALL sites and report the failure.
+- Hook patch failure: attempt to restore both CALL sites and report the exact
+  failure. If a restore itself fails, report that unrecoverable state instead
+  of claiming a clean rollback.
 - No RVA arithmetic from another version. No "close enough" version match.
+
+## Loader metadata
+
+The plugin uses a local CommonLibF4 plugin template that:
+
+- declares `UsesAddressLibrary(false)` and `UsesAddressLibraryNG(false)`;
+- lists both `F4SE::RUNTIME_1_10_163` and `F4SE::RUNTIME_1_11_240` as
+  compatible versions;
+- marks the plugin layout-dependent, because its RVAs are exact-version data.
+
+This prevents F4SE from demanding an Address Library `.bin` that FERF does not
+use, and prevents the metadata from claiming AE-only compatibility.
+
+## Installation timing
+
+The diagnostic hook is installed during F4SE plugin load, before the render
+loop. The installer re-reads each CALL target immediately before writing, but
+does not suspend game threads. That residual race is acceptable only for the
+default-off diagnostic and is not a production hook claim.
 
 ## Unsupported versions
 
