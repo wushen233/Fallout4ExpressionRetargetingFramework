@@ -29,8 +29,8 @@
 | 25 | Architecture and roadmap | PASS | `docs/FERF-ARCHITECTURE.md`, `FERF-ROADMAP.md` |
 | 26 | Automated tests | PASS | C++ unit tests, Python catalog/RVA tests |
 | 27 | `git diff --check` | PASS | CI and local |
-| 28 | Draft PR | PENDING | created after final push |
-| 29 | Evidence / CI sync | PENDING | final handoff |
+| 28 | Draft PR | PASS | https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/1 |
+| 29 | Evidence / CI sync | PASS | docs synced; Windows core and Python jobs green |
 
 ## Verdict
 
