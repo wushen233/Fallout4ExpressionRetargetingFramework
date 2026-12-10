@@ -72,3 +72,40 @@ def test_clean_revision_and_tracked_archive(tmp_path):
     (tmp_path / "LICENSE").write_text("changed", encoding="utf-8")
     with pytest.raises(ValueError, match="dirty"):
         stage.clean_revision(tmp_path)
+
+
+def test_configured_link_inventory_gate():
+    revision = "a" * 40
+    inventory = f"""The information of target(FERF):
+    deps:
+      -> commonlibf4 -> xmake.lua
+      -> ferf_core -> xmake.lua
+    links:
+      -> spdlog -> packages
+    defines:
+      -> FERF_BUILD_COMMIT="{revision}"
+      -> SPDLOG_COMPILED_LIB
+      -> SPDLOG_USE_STD_FORMAT
+      -> SPDLOG_WCHAR_TO_UTF8_SUPPORT
+    linker (sh): cl.exe
+      -> /libpath:C:\\packages\\spdlog\\v1.16.0\\lib spdlog.lib
+The information of target(commonlibf4):
+    deps:
+      -> commonlib-shared -> xmake.lua
+      -> dearmoddingui-api -> xmake.lua
+The information of target(commonlib-shared):
+    packages:
+      -> spdlog -> xmake.lua
+The information of target(dearmoddingui-api):
+    kind: headeronly
+The information of target(ferf_core):
+    kind: static
+"""
+    assert stage.check_inventory(inventory, revision)["commonlib-shared"]["packages"] == ["spdlog"]
+    with pytest.raises(ValueError):
+        stage.check_inventory(inventory.replace("-> spdlog -> xmake.lua",
+                                               "-> spdlog -> xmake.lua\n      -> glaze -> xmake.lua"), revision)
+    with pytest.raises(ValueError):
+        stage.check_inventory(inventory.replace("v1.16.0", "v1.17.0"), revision)
+    with pytest.raises(ValueError):
+        stage.check_inventory(inventory + "\nCOMMONLIB_OPTION_INI=1\n", revision)

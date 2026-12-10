@@ -1,5 +1,6 @@
 param(
-    [string]$DependencyRoot = (Join-Path ([System.IO.Path]::GetTempPath()) "FERF-commonlibf4-0a06cb76")
+    [string]$DependencyRoot = (Join-Path ([System.IO.Path]::GetTempPath()) "FERF-commonlibf4-0a06cb76"),
+    [switch]$StageCandidate
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,8 +45,12 @@ try {
     # commonlib_ini/json/toml/xbyak/random. Do not pass subproject options
     # before xmake has loaded their definitions.
     xmake f -c -y -m releasedbg -a x64 --toolchain=msvc --ferf_build_plugin=y
-    xmake show -t FERF
-    xmake show -t commonlib-shared
+    $inventory = Join-Path $project "build/ferf-target-inventory.txt"
+    New-Item -ItemType Directory -Force (Split-Path $inventory) | Out-Null
+    Remove-Item $inventory -ErrorAction SilentlyContinue
+    foreach ($target in @("FERF", "commonlibf4", "commonlib-shared", "dearmoddingui-api", "ferf_core")) {
+        xmake show -t $target | Tee-Object -FilePath $inventory -Append
+    }
     xmake build -y FERF
     $dll = Join-Path $project "data/F4SE/Plugins/FERF.dll"
     if (-not (Test-Path $dll -PathType Leaf)) { throw "FERF.dll not produced." }
@@ -68,6 +73,35 @@ try {
     Write-Host "CommonLibF4 commit=$revision"
     Write-Host "FERF.dll SHA256=$hash bytes=$($bytes.Length)"
     Write-Host "Compile/link validation only; no live game test."
+    if ($StageCandidate) {
+        # Locate the repository actually populated by xmake on this fresh CI runner.
+        xmake repo -l
+        $roots = @()
+        if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA ".xmake") }
+        if ($env:USERPROFILE) { $roots += (Join-Path $env:USERPROFILE ".xmake") }
+        if ($env:XMAKE_GLOBALDIR) {
+            $roots += $env:XMAKE_GLOBALDIR
+            $roots += (Join-Path $env:XMAKE_GLOBALDIR ".xmake")
+        }
+        $recipeRoots = @(
+            foreach ($root in ($roots | Select-Object -Unique)) {
+                $repositories = Join-Path $root "repositories"
+                if (Test-Path $repositories) {
+                    Get-ChildItem $repositories -Directory | Where-Object {
+                        Test-Path (Join-Path $_.FullName "packages/s/spdlog/xmake.lua")
+                    } | ForEach-Object { $_.FullName }
+                }
+            }
+        ) | Sort-Object -Unique
+        if (@($recipeRoots).Count -ne 1) {
+            throw "Could not uniquely identify the actual spdlog recipe checkout."
+        }
+        $archive = Join-Path $project "build/spdlog-v1.16.0.zip"
+        Invoke-WebRequest -Uri "https://github.com/gabime/spdlog/archive/refs/tags/v1.16.0.zip" -OutFile $archive
+        # The package recipe and archive SHA are checked again by the staging tool.
+        $output = Join-Path $project "build/FERF-0.3.2-OG-Shadow-$($commit.Substring(0,8)).zip"
+        python tools/distribution/stage_candidate.py --project $project --dependency-root $DependencyRoot --recipe-root $recipeRoots --spdlog-archive $archive --dll $dll --target-inventory $inventory --output $output
+    }
 } finally {
     Pop-Location
 }

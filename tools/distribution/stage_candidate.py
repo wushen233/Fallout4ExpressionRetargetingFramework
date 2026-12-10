@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Stage, but do not publish, an OG read-only FERF candidate and its source.
+"""Prepare an experimental OG read-only FERF candidate and its source.
 
-The dependency and spdlog recipe inputs must come from the actual build job.
-This tool checks source identities and package integrity; it cannot prove by
-itself which libraries the linker consumed. Review the job's target/package
-inventory before making the staged candidate public.
+Inputs must come from the same successful build job. Validate the configured
+link inventory, exact source revisions, dependency recipe/source and package
+integrity. This is not an independent binary linker map or a live game test.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import re
 import struct
 import subprocess
+import sys
 import zipfile
 
 PINS = {
@@ -98,6 +98,63 @@ def require_members(data: bytes, required: set[str]) -> None:
         raise ValueError(f"missing source/notice files: {required - archive_files(data)}")
 
 
+def check_inventory(raw: str, revision: str) -> dict:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+    expected_targets = {"FERF", "ferf_core", "commonlibf4", "commonlib-shared", "dearmoddingui-api"}
+    sections: dict[str, dict[str, set[str]]] = {}
+    target = ""
+    section = ""
+    for line in text.splitlines():
+        header = re.fullmatch(r"\s*The information of target\(([^)]+)\):\s*", line)
+        if header:
+            target = header.group(1)
+            if target in sections:
+                raise ValueError(f"duplicate target inventory: {target}")
+            sections[target] = {}
+            section = ""
+            continue
+        if not target:
+            continue
+        heading = re.match(r"^\s{4}([a-zA-Z_]+):\s*$", line)
+        if heading:
+            section = heading.group(1)
+            continue
+        if re.match(r"^\s{4}\S.*:", line):
+            section = ""
+            continue
+        if section in ("deps", "links", "packages"):
+            entry = re.match(r"\s*->\s+(.+?)\s+->", line)
+            if entry:
+                sections[target].setdefault(section, set()).add(entry.group(1).strip())
+    if set(sections) != expected_targets:
+        raise ValueError("missing or unexpected target inventory")
+    if sections["FERF"].get("deps", set()) != {"commonlibf4", "ferf_core"}:
+        raise ValueError("unexpected FERF direct dependencies")
+    if sections["commonlibf4"].get("deps", set()) != {"commonlib-shared", "dearmoddingui-api"}:
+        raise ValueError("unexpected CommonLibF4 direct dependencies")
+    if sections["commonlib-shared"].get("packages", set()) != {"spdlog"}:
+        raise ValueError("unexpected CommonLib package set")
+    for target, items in sections.items():
+        if items.get("packages", set()) - {"spdlog"}:
+            raise ValueError(f"unexpected package in {target}")
+        if items.get("links", set()) - (expected_targets | {"spdlog"}):
+            raise ValueError(f"unexpected non-system link in {target}")
+        if items.get("deps", set()) - expected_targets:
+            raise ValueError(f"unexpected target dependency in {target}")
+    normalized = text.replace("\\", "/").lower()
+    if (
+        revision not in text
+        or "/spdlog/v1.16.0/" not in normalized
+        or "spdlog.lib" not in normalized
+        or any(name not in text for name in (
+            "SPDLOG_COMPILED_LIB", "SPDLOG_USE_STD_FORMAT", "SPDLOG_WCHAR_TO_UTF8_SUPPORT"))
+        or re.search(r"\bCOMMONLIB_OPTION_(INI|JSON|TOML|XBYAK|RANDOM)\b", text)
+    ):
+        raise ValueError("unexpected spdlog build configuration or commit")
+    return {target: {name: sorted(values) for name, values in items.items()}
+            for target, items in sections.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[2])
@@ -106,13 +163,15 @@ def main() -> None:
                         help="actual xmake-repo checkout used by the build")
     parser.add_argument("--spdlog-archive", type=Path, required=True)
     parser.add_argument("--dll", type=Path, required=True)
+    parser.add_argument("--target-inventory", type=Path, required=True,
+                        help="xmake show -t evidence from the successful build job")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     project = args.project.resolve()
     dep = args.dependency_root.resolve()
     recipe = args.recipe_root.resolve()
     revision = clean_revision(project)
-    subprocess.run(["python", str(project / "tools/research/check_repository_policy.py")],
+    subprocess.run([sys.executable, str(project / "tools/research/check_repository_policy.py")],
                    cwd=project, check=True)
     roots = {
         "FERF": project,
@@ -147,6 +206,8 @@ def main() -> None:
     archives["spdlog-v1.16.0.zip"] = spdlog
     dll = args.dll.read_bytes()
     check_dll(dll, revision)
+    inventory = args.target_inventory.read_bytes()
+    configured_links = check_inventory(inventory.decode("utf-8-sig"), revision)
 
     source_manifest = {
         "schema": 1,
@@ -155,14 +216,17 @@ def main() -> None:
         "spdlog": {"version": SPDLOG_VERSION, "url": SPDLOG_URL, "sha256": SPDLOG_SHA256},
         "archives": {name: {"sha256": sha256(data), "bytes": len(data)}
                      for name, data in archives.items()},
-        "linkInventoryVerified": False,
-        "publicationApproved": False,
+        "configuredLinkInventory": configured_links,
+        "targetInventorySha256": sha256(inventory),
+        "configuredLinkInventoryValidated": True,
+        "experimentalArtifactEligible": True,
     }
     build_manifest = {
         "schema": 1, "commit": revision, "dllSha256": sha256(dll),
         "dllBytes": len(dll), "architecture": "AMD64 PE32+",
         "liveGameTested": False, "proxyWriteEligible": False,
-        "publicationApproved": False,
+        "experimentalArtifactEligible": True,
+        "productionRelease": False,
     }
     ini = (project / "config/FERF.ini").read_text(encoding="utf-8")
     for name in ("EnableDispatcherHook", "EnableResetObserver", "EnableCapture",
@@ -182,20 +246,23 @@ def main() -> None:
                 ("COPYRIGHT.md", "COPYRIGHT.md"),
                 ("docs/FERF-03C-R2.md", "docs/FERF-03C-R2.md"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
+                ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),
+                ("config/FERF.Shinano-Shadow.ini", "experiment-configs/FERF.Shinano-Shadow.ini"),
                 ("tools/analysis/trace_analyzer.py", "tools/trace_analyzer.py"),
                 ("assets/data/native_channels.json", "tools/native_channels.json"),
             ):
                 bundle.write(project / relative, name)
             bundle.writestr("build-identity.json", json.dumps(build_manifest, indent=2) + "\n")
             bundle.writestr("source/source-manifest.json", json.dumps(source_manifest, indent=2) + "\n")
+            bundle.writestr("source/target-inventory.txt", inventory)
             for name, data in archives.items():
                 bundle.writestr(f"source/{name}", data)
         archive_files(args.output.read_bytes())
     except BaseException:
         args.output.unlink(missing_ok=True)
         raise
-    print(f"Staged only: {args.output}; SHA256={sha256(args.output.read_bytes())}")
-    print("Review actual linker/package inventory before publication.")
+    print(f"Experimental candidate: {args.output}; SHA256={sha256(args.output.read_bytes())}")
+    print("Configured link inventory and corresponding source checked; no live game test.")
 
 
 if __name__ == "__main__":

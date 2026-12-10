@@ -10,6 +10,8 @@ on:
       - "src/**"
       - "xmake.lua"
       - "tools/build/**"
+      - "tools/distribution/**"
+      - "docs/SOURCE-BUNDLE.md"
       - "LICENSE"
       - "EXCEPTIONS"
       - "COPYRIGHT.md"
@@ -33,9 +35,18 @@ jobs:
         with:
           xmake-version: 3.1.1
 
-      - name: Compile FERF with pinned upstream
-        shell: pwsh
-        run: ./tools/build/compile-upstream.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
 
-      # The license is declared. Keep runner-local output until the linked
-      # dependency inventory and corresponding-source bundle are verified.
+      - name: Compile and stage FERF with pinned upstream
+        shell: pwsh
+        run: ./tools/build/compile-upstream.ps1 -StageCandidate
+
+      - name: Upload validated experimental candidate and source
+        uses: actions/upload-artifact@v4
+        with:
+          name: FERF-0.3.2-OG-Shadow-${{ github.sha }}
+          path: build/FERF-0.3.2-OG-Shadow-*.zip
+          if-no-files-found: error
+          retention-days: 14

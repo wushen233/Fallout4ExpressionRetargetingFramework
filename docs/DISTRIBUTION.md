@@ -29,8 +29,8 @@ Trim() on the empty PowerShell output of git status. The build script now
 uses an array count for the clean-worktree check. Successful Windows
 compile/link and actual package/source verification are still required.
 
-Do not upload a public linked DLL until the corresponding-source bundle and
-dependency inventory have been checked. Do not publish Bethesda binaries,
+The experimental Artifact upload is gated by successful compilation and the
+source-bundle/configured-inventory checks in docs/SOURCE-BUNDLE.md. Do not publish Bethesda binaries,
 Shinano TRI/NIF, other third-party game assets, saves, or MO2 profiles.
 These remain local to the owner. A verified remote build is not a live
 game test, and does not authorize proxy writes.
@@ -39,3 +39,10 @@ The second standalone run reached configuration after validating all three
 pinned Git revisions, but xmake rejected the optional CommonLib arguments
 before registering the conditional subproject. The explicit standalone root
 now opts in at initial parsing; use a clean configuration and upstream defaults.
+
+The third standalone build (47fc3f3a, run 48627601867) completed successfully.
+The actual target inventory resolved spdlog v1.16.0 (compiled library, std::format,
+wide-character support), with no optional CommonLib package enabled. The DLL
+was AMD64 PE32+, 6,066,176 bytes, embedded source identity verified. The next
+workflow builds and validates the downloadable package from its own commit;
+the previous compile-only runner did not upload a DLL.
