@@ -679,6 +679,14 @@ namespace ferf::retarget
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;
         g_runtime.status.assetValid = true;
         g_runtime.status.shadowReady = true;
+        REX::INFO("[FERF] retarget asset={} hash={} vertices={} triangles={} record={} ordinal={} "
+            "source={} channel={} backend={} targetActor=0x{:X} targetShape={}",
+            a_config.proxyTriPath, a_config.proxyTriSha256, g_runtime.asset.vertexCount,
+            g_runtime.asset.triangleCount, a_config.proxyRecordName,
+            g_runtime.assetRecord->ordinal,
+            a_config.sourceChannelName, g_runtime.sourceChannel,
+            runtime::BackendName(a_backend), a_config.targetActorFormId,
+            a_config.targetShapeName.empty() ? "UNIQUE_VERTEX_DOMAIN" : a_config.targetShapeName);
         if (a_config.write) {
             g_runtime.status.writeEligible = a_config.minimumStableUpdates > 0;
             g_runtime.status.reason = g_runtime.status.writeEligible ?
