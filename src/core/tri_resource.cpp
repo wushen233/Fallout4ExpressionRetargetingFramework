@@ -77,6 +77,13 @@ namespace ferf
         const auto indices = bytes.subspan(kHeaderSize + vertexBytes, indexBytes);
         resource.neutralHash = Fnv1a(positions);
         resource.topologyHash = Fnv1a(indices);
+        resource.triangleIndices.resize(indexBytes / sizeof(std::uint32_t));
+        std::memcpy(resource.triangleIndices.data(), indices.data(), indexBytes);
+        if (std::ranges::any_of(resource.triangleIndices, [&](auto i) { return i >= resource.vertexCount; })) {
+            reason = "TRI triangle index outside vertex domain";
+            resource = {};
+            return false;
+        }
 
         std::size_t offset = kHeaderSize + vertexBytes + indexBytes + uvBytes + indexBytes;
         const auto deltaBytes = static_cast<std::size_t>(resource.vertexCount) * 6;

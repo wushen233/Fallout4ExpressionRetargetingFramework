@@ -31,6 +31,8 @@ SITE_NAMES = {
     15: "RetargetPlan",
     16: "TargetUpdate",
     17: "TargetPart",
+    18: "TopologyBuffer",
+    19: "TopologyCompare",
 }
 
 
@@ -352,6 +354,10 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         batch_without_reset += batch and not reset
 
     witness_batches = {entry["batch"] for entry in strict_witnesses}
+    topology_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site in (18, 19) and row.scope in complete_scope_ids:
+            topology_children[row.parent_invocation].append(row)
     for sample in qualified_dispatches:
         sample["strictUpdateWitness"] = sample["event"] in witness_batches
 
@@ -360,7 +366,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -464,6 +470,40 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             and events[row.parent_invocation][0].site == 10
             and events[row.parent_invocation][0].head_part == row.head_part != 0
             and events[row.parent_invocation][0].node in ("1", "2") and decode_chain(row)
+        ],
+        "topologyWitnesses": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
+             "batch": row.parent_invocation, "geometry": row.dispatch_geometry,
+             "morphData": row.morph_data, "renderer": row.shape, "indexBuffer": row.geometry,
+             "cpuData": row.base, "vertices": int(row.node), "triangles": row.count,
+             "dataSize": int(row.resource_argument) >> 32, "maxDataSize": int(row.resource_argument) & 0xFFFFFFFF,
+             "dataOffset": int(row.auxiliary) >> 32, "invalidCpuData": bool(int(row.auxiliary) & 1),
+             "heapAllocated": bool(int(row.auxiliary) & 2), "pendingCopy": bool(int(row.auxiliary) & 4),
+             "status": {0:"NOT_ATTEMPTED",1:"EXACT",2:"ORIENTED_MULTISET",3:"UNORIENTED_MULTISET",
+                        4:"CONNECTIVITY_DIFFERENT",5:"INVALID_INDEX",6:"DOMAIN_MISMATCH",
+                        7:"NO_RENDERER",8:"NO_INDEX_BUFFER",9:"NO_CPU_DATA",10:"INVALID_CPU_DATA",
+                        11:"PENDING_COPY",12:"OFFSET_UNQUALIFIED",13:"INVALID_SIZE",
+                        14:"UNREADABLE",15:"METADATA_CHANGED",16:"LIMIT"}.get(row.flag,"UNKNOWN"),
+             "expectedHash": comp.base, "actualHash": comp.auxiliary,
+             "expectedTriangles": comp.count, "indexWidth": int(comp.resource_argument),
+             "firstMismatch": None if int(comp.node) == 0xFFFFFFFF else int(comp.node),
+             "expectedIndex": int(comp.shape), "actualIndex": int(comp.geometry),
+             "orderedMatch": row.flag == 1 and comp.base == comp.auxiliary and row.count == comp.count
+                             and int(comp.resource_argument) in (2, 4) and int(comp.node) == 0xFFFFFFFF,
+             "identityQualified": False}
+            for row in ordered if row.site == 18 and row.enter and row.scope in complete_scope_ids
+            and len(events[row.parent_invocation]) == 2 and events[row.parent_invocation][0].site == 5
+            and events[row.parent_invocation][0].head_part == row.head_part != 0
+            and events[row.parent_invocation][0].dispatch_geometry == row.dispatch_geometry != "0"
+            and events[row.parent_invocation][0].morph_data == row.morph_data != "0"
+            for comps in [[c for c in topology_children[row.parent_invocation] if c.site == 19]]
+            if len(comps) == 1 and sum(c.site == 18 for c in topology_children[row.parent_invocation]) == 1
+            for comp in comps if comp.enter and comp.scope == row.scope and comp.head_part == row.head_part
+            and comp.dispatch_geometry == row.dispatch_geometry and comp.morph_data == row.morph_data
+            and comp.flag == row.flag and events[row.event_id][1].sequence < comp.sequence
+            and all(getattr(events[row.event_id][1], field) == getattr(row, field)
+                    and getattr(events[comp.event_id][1], field) == getattr(comp, field)
+                    for field in ("flag", "shape", "geometry", "base", "resource_argument", "auxiliary", "count", "node", "dispatch_geometry", "morph_data"))
         ],
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,

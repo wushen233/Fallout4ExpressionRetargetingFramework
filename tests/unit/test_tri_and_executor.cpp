@@ -1,6 +1,7 @@
 #include "ferf/retarget_state.h"
 #include "ferf/packed_diff.h"
 #include "ferf/tri_resource.h"
+#include "ferf/topology.h"
 
 #include <algorithm>
 #include <array>
@@ -85,10 +86,40 @@ bool TestTriResourceAndExecutor()
         CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
         return false;
     }
+    const std::array<std::uint32_t, 6> expected{0,1,2, 0,2,3};
+    std::array<std::uint64_t, 2> scratchA{}, scratchB{};
+    const auto compare = [&](std::array<std::uint16_t, 6> indices) {
+        std::array<std::uint8_t, 12> rawIndices{};
+        std::memcpy(rawIndices.data(), indices.data(), rawIndices.size());
+        return CompareTopology(expected, rawIndices, 2, 4, scratchA, scratchB);
+    };
+    if (compare({0,1,2,0,2,3}).status != TopologyStatus::Exact ||
+        compare({2,3,0,1,2,0}).status != TopologyStatus::OrientedMultiset ||
+        compare({0,2,1,0,2,3}).status != TopologyStatus::UnorientedMultiset ||
+        compare({0,1,2,0,1,3}).status != TopologyStatus::ConnectivityDifferent ||
+        compare({0,1,2,0,2,4}).status != TopologyStatus::InvalidIndex ||
+        compare({0,2,1,0,2,3}).firstMismatch != 1 ||
+        compare({0,1,2,0,1,2}).status != TopologyStatus::ConnectivityDifferent) {
+        return false;
+    }
+    std::array<std::uint8_t, 24> wide{};
+    std::memcpy(wide.data(), expected.data(), wide.size());
+    const auto wideResult = CompareTopology(expected, wide, 4, 4, scratchA, scratchB);
+    if (wideResult.status != TopologyStatus::Exact ||
+        wideResult.actualHash != compare({0,1,2,0,2,3}).actualHash ||
+        CompareTopology(expected, std::span(wide).first(23), 4, 4, scratchA, scratchB).status != TopologyStatus::DomainMismatch ||
+        CompareTopology(expected, wide, 4, 4, {}, scratchB).status != TopologyStatus::Limit) {
+        return false;
+    }
     const auto bytes = BuildTri();
     TriResource resource;
     std::string reason;
     const bool parsed = ParseTriResource(bytes, resource, reason);
+    if (!parsed || resource.triangleIndices.size() != 12 || resource.triangleIndices[2] != 2) { return false; }
+    auto badTri = bytes;
+    badTri[0x40 + 4 * 12] = 4;
+    TriResource invalid;
+    if (ParseTriResource(badTri, invalid, reason)) { return false; }
     if (!parsed ||
         resource.vertexCount != 4 || resource.triangleCount != 4 ||
         resource.records.size() != 1 || resource.Find("JawOpen") == nullptr ||

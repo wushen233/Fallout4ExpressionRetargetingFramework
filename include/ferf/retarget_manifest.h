@@ -14,6 +14,7 @@ namespace ferf::diagnostics
         bool shadowReady = false;
         bool stickyWriteDisabled = false;
         std::uint32_t stableUpdates = 0;
+        std::uint64_t builtShadowPlans = 0;
         std::uint64_t candidateShadowPlans = 0;
         std::uint64_t mergedExecutions = 0;
         std::uint64_t zeroNativeExecutions = 0;
@@ -36,6 +37,7 @@ namespace ferf::diagnostics
             << "    \"stickyWriteDisabled\": " << (s.stickyWriteDisabled ? "true" : "false") << ",\n"
             << "    \"stableUpdates\": " << s.stableUpdates << ",\n"
             << "    \"qualifiedShadowPlans\": 0,\n"
+            << "    \"builtShadowPlans\": " << s.builtShadowPlans << ",\n"
             << "    \"candidateShadowPlans\": " << s.candidateShadowPlans << ",\n"
             << "    \"mergedExecutions\": " << s.mergedExecutions << ",\n"
             << "    \"zeroNativeExecutions\": " << s.zeroNativeExecutions << ",\n"

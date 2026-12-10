@@ -23,6 +23,7 @@ namespace ferf
         std::uint32_t triangleCount = 0;
         std::uint64_t topologyHash = 0;
         std::uint64_t neutralHash = 0;
+        std::vector<std::uint32_t> triangleIndices;
         std::vector<TriMorphRecord> records;
 
         [[nodiscard]] const TriMorphRecord* Find(std::string_view name) const noexcept;

@@ -6,6 +6,7 @@
 #include "ferf/packed_diff.h"
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
+#include "ferf/topology.h"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -81,12 +82,22 @@ namespace ferf::retarget
             std::array<std::uint16_t, kMaxTargetVertices * 3> basisExpected{};
         };
 
+        struct TopologyEvidence
+        {
+            TopologyResult result;
+            std::uintptr_t renderer = 0, indexBuffer = 0, data = 0;
+            std::uint32_t vertices = 0, triangles = 0, dataSize = 0, maxDataSize = 0, offset = 0, width = 0;
+            std::uint8_t cpuFlags = 0;
+        };
+
         struct DispatchState
         {
             bool active = false;
             bool target = false;
             bool bindingStable = false;
             bool topologyMatch = false;
+            bool planBuilt = false;
+            TopologyEvidence topology;
             bool evaluatorCalled = false;
             bool completeResolution = false;
             bool prefixMatch = false;
@@ -150,7 +161,8 @@ namespace ferf::retarget
             std::uint32_t stableUpdates = 0;
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
-            std::atomic<std::uint64_t> shadowPlans{ 0 };
+            std::atomic<std::uint64_t> builtShadowPlans{ 0 };
+            std::atomic<std::uint64_t> candidateShadowPlans{ 0 };
             std::atomic<std::uint64_t> mergedExecutions{ 0 };
             std::atomic<std::uint64_t> zeroNativeExecutions{ 0 };
             std::atomic<std::uint64_t> rejectedPlans{ 0 };
@@ -176,7 +188,8 @@ namespace ferf::retarget
                 stableUpdates = 0;
                 ownerThread.store(0);
                 stickyWriteDisabled.store(false);
-                shadowPlans.store(0);
+                builtShadowPlans.store(0);
+                candidateShadowPlans.store(0);
                 mergedExecutions.store(0);
                 zeroNativeExecutions.store(0);
                 rejectedPlans.store(0);
@@ -190,6 +203,8 @@ namespace ferf::retarget
         inline thread_local UpdateState t_update;
         inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 7> t_packedScratch;
         inline thread_local std::array<std::uint8_t, 256 * 1024> t_topologyScratch;
+        constexpr std::size_t kMaxTopologyTriangles = 16384;
+        inline thread_local std::array<std::uint64_t, kMaxTopologyTriangles> t_expectedTriangles, t_actualTriangles;
         inline thread_local DispatchState t_dispatch;
 
         template<class T>
@@ -246,52 +261,62 @@ namespace ferf::retarget
             return true;
         }
 
-        bool ComputeTopology(void* a_geometry, std::uint32_t a_expectedVertices, std::uint64_t a_expected,
-                             std::uint64_t& a_actual) noexcept
+        TopologyEvidence ComputeTopology(void* geometry, const TriResource& asset) noexcept
         {
-            a_actual = 0;
-            if (!a_geometry || a_expectedVertices == 0) {
-                return false;
+            TopologyEvidence e;
+            const auto fail = [&](TopologyStatus status) { e.result.status = status; return e; };
+            if (!geometry) { return fail(TopologyStatus::DomainMismatch); }
+            const auto* shape = static_cast<const RE::BSTriShape*>(geometry);
+            e.vertices = shape->numVertices;
+            e.triangles = shape->numTriangles;
+            e.renderer = reinterpret_cast<std::uintptr_t>(shape->rendererData);
+            if (!e.renderer) { return fail(TopologyStatus::NoRenderer); }
+            // Pinned CommonLibF4 TriShape::indexBuffer +0x10, Buffer layout 0x50.
+            static_assert(sizeof(RE::BSGraphics::TriShape) == 0x20);
+            static_assert(sizeof(RE::BSGraphics::IndexBuffer) == 0x50);
+            if (!ReadRaw(e.renderer + 0x10, e.indexBuffer)) { return fail(TopologyStatus::Unreadable); }
+            if (!e.indexBuffer) { return fail(TopologyStatus::NoIndexBuffer); }
+            std::array<std::uint8_t, 0x50> header{}, after{};
+            if (!ReadBytes(e.indexBuffer, header.data(), header.size())) { return fail(TopologyStatus::Unreadable); }
+            std::memcpy(&e.data, header.data() + 0x08, sizeof(e.data));
+            std::memcpy(&e.maxDataSize, header.data() + 0x30, 4);
+            std::memcpy(&e.dataSize, header.data() + 0x34, 4);
+            std::memcpy(&e.offset, header.data() + 0x48, 4);
+            e.cpuFlags = (header[0x4C] ? 1 : 0) | (header[0x4D] ? 2 : 0) | (header[0x4E] ? 4 : 0);
+            if (e.vertices != asset.vertexCount || e.triangles != asset.triangleCount ||
+                !e.triangles || asset.triangleIndices.size() != static_cast<std::size_t>(e.triangles) * 3) {
+                return fail(TopologyStatus::DomainMismatch);
             }
-            auto* shape = static_cast<RE::BSTriShape*>(a_geometry);
-            if (shape->numVertices != a_expectedVertices || shape->numTriangles == 0 ||
-                !shape->rendererData) {
-                return false;
+            if (!e.data) { return fail(TopologyStatus::NoCpuData); }
+            if (e.cpuFlags & 1) { return fail(TopologyStatus::InvalidCpuData); }
+            if (e.cpuFlags & 4) { return fail(TopologyStatus::PendingCopy); }
+            // Do not guess whether nonzero offset is relative to data or GPU storage.
+            if (e.offset) { return fail(TopologyStatus::OffsetUnqualified); }
+            if (e.triangles > kMaxTopologyTriangles || e.dataSize > t_topologyScratch.size()) {
+                return fail(TopologyStatus::Limit);
             }
-            const auto* renderer = static_cast<const RE::BSGraphics::TriShape*>(shape->rendererData);
-            const auto* indexBuffer = renderer ? renderer->indexBuffer : nullptr;
-            if (!indexBuffer || !indexBuffer->data) {
-                return false;
+            const auto count = static_cast<std::size_t>(e.triangles) * 3;
+            if (e.dataSize > e.maxDataSize || (e.dataSize != count * 2 && e.dataSize != count * 4)) {
+                return fail(TopologyStatus::InvalidSize);
             }
-            const auto count = static_cast<std::size_t>(shape->numTriangles) * 3;
-            const auto available = indexBuffer->dataSize >= indexBuffer->dataOffset ?
-                std::min<std::size_t>(indexBuffer->dataSize - indexBuffer->dataOffset,
-                    indexBuffer->maxDataSize) : 0;
-            if (count < 3 || available / count < 2 || available / count > 4 || available / count % 2) {
-                return false;
+            e.width = static_cast<std::uint32_t>(e.dataSize / count);
+            if (!ReadBytes(e.data, t_topologyScratch.data(), e.dataSize) ||
+                !ReadBytes(e.indexBuffer, after.data(), after.size())) {
+                return fail(TopologyStatus::Unreadable);
             }
-            const auto width = available / count;
-            if (available != count * width || available > t_topologyScratch.size()) {
-                return false;
+            std::uintptr_t currentIndex = 0;
+            if (!ReadRaw(e.renderer + 0x10, currentIndex) || currentIndex != e.indexBuffer ||
+                reinterpret_cast<std::uintptr_t>(shape->rendererData) != e.renderer ||
+                shape->numVertices != e.vertices || shape->numTriangles != e.triangles ||
+                std::memcmp(header.data() + 0x08, after.data() + 0x08, 8) ||
+                std::memcmp(header.data() + 0x30, after.data() + 0x30, 8) ||
+                std::memcmp(header.data() + 0x48, after.data() + 0x48, 7)) {
+                return fail(TopologyStatus::MetadataChanged);
             }
-            const auto* data = static_cast<const std::uint8_t*>(indexBuffer->data) + indexBuffer->dataOffset;
-            if (!ReadBytes(reinterpret_cast<std::uintptr_t>(data), t_topologyScratch.data(), available)) {
-                return false;
-            }
-            auto hash = std::uint64_t{ 0xCBF29CE484222325ull };
-            const auto mix = [&](std::uint8_t byte) { hash = (hash ^ byte) * 0x100000001B3ull; };
-            for (std::size_t index = 0; index < count; ++index) {
-                std::uint32_t value = 0;
-                std::memcpy(&value, t_topologyScratch.data() + index * width, width);
-                if (value >= a_expectedVertices) {
-                    return false;
-                }
-                for (unsigned byte = 0; byte < 4; ++byte) {
-                    mix(static_cast<std::uint8_t>(value >> (byte * 8)));
-                }
-            }
-            a_actual = hash;
-            return a_actual == a_expected;
+            e.result = CompareTopology(asset.triangleIndices,
+                std::span(t_topologyScratch).first(e.dataSize), e.width, e.vertices,
+                t_expectedTriangles, t_actualTriangles);
+            return e;
         }
 
         bool TokenMatches(
@@ -979,9 +1004,9 @@ namespace ferf::retarget
             t_dispatch.proxyRecord = 0;
             return;
         }
-        [[maybe_unused]] std::uint64_t topology = 0;
-        t_dispatch.topologyMatch = ComputeTopology(
-            a_geometry, g_runtime.asset.vertexCount, g_runtime.asset.topologyHash, topology);
+        t_dispatch.topology = ComputeTopology(a_geometry, g_runtime.asset);
+        t_dispatch.topologyMatch = t_dispatch.topology.result.status == TopologyStatus::Exact &&
+            t_dispatch.topology.result.actualHash == g_runtime.asset.topologyHash;
         t_dispatch.bindingStable = TokenMatches(
             t_update.node, a_geometry, a_morphData, table, primaryCount, t_dispatch.proxyRecord);
 
@@ -1020,7 +1045,6 @@ namespace ferf::retarget
             !t_dispatch.resolved.recordsSupported || !t_dispatch.resolved.auxiliarySupported ||
             a_count != t_dispatch.resolved.count ||
             a_count > kNativeChannelCount || !a_records || !a_weights) {
-            ++g_runtime.rejectedPlans;
             return false;
         }
 
@@ -1029,28 +1053,24 @@ namespace ferf::retarget
         std::array<std::uintptr_t, kNativeChannelCount> auxiliary{};
         if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_records), records.data(), a_count * sizeof(std::uintptr_t)) ||
             !ReadBytes(reinterpret_cast<std::uintptr_t>(a_weights), weights.data(), a_count * sizeof(float))) {
-            ++g_runtime.rejectedPlans;
             return false;
         }
         for (std::uint32_t index = 0; index < a_count; ++index) {
             if (records[index] != t_dispatch.resolved.records[index] ||
                 weights[index] != t_dispatch.resolved.weights[index] ||
                 records[index] == t_dispatch.proxyRecord) {
-                ++g_runtime.rejectedPlans;
-                return false;
+                    return false;
             }
         }
         t_dispatch.prefixMatch = true;
         if (a_auxiliary) {
             if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_auxiliary), auxiliary.data(),
                     a_count * sizeof(std::uintptr_t))) {
-                ++g_runtime.rejectedPlans;
-                return false;
+                    return false;
             }
             for (std::uint32_t index = 0; index < a_count; ++index) {
                 if (auxiliary[index] != 0) {
-                    ++g_runtime.rejectedPlans;
-                    return false;
+                            return false;
                 }
             }
         }
@@ -1063,20 +1083,21 @@ namespace ferf::retarget
                 t_dispatch.proxyRecord,
                 t_dispatch.proxy.weight,
                 plan) != RetargetPlanError::None) {
-            ++g_runtime.rejectedPlans;
             return false;
         }
         if (!plan.proxyIncluded) {
             return false;
         }
-        g_runtime.shadowPlans.fetch_add(1);
+        t_dispatch.planBuilt = true;
+        g_runtime.builtShadowPlans.fetch_add(1);
         g_runtime.lastRecordCount.store(plan.count);
         g_runtime.lastProxyWeightBits.store(
             static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight)));
         return false;
     }
 
-    bool EndDispatch(diagnostics::TraceEvent& witness) noexcept
+    bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
+                     diagnostics::TraceEvent& comparison) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1090,11 +1111,45 @@ namespace ferf::retarget
         const bool zero = t_dispatch.evaluatorEntries == 0 && t_dispatch.completeResolution &&
             t_dispatch.resolved.tableValid && t_dispatch.resolved.count == 0 &&
             t_dispatch.resolved.recordsSupported && t_dispatch.resolved.auxiliarySupported;
-        const bool candidate = (zero || (t_dispatch.evaluatorEntries == 1 &&
+        if (zero && t_dispatch.proxyRecord && t_dispatch.proxy.state == ProxyInputState::Positive) {
+            RetargetPlan plan;
+            if (BuildAdditivePlan({}, {}, t_dispatch.proxyRecord, t_dispatch.proxy.weight, plan) == RetargetPlanError::None && plan.proxyIncluded) {
+                t_dispatch.planBuilt = true;
+                g_runtime.builtShadowPlans.fetch_add(1);
+                g_runtime.lastRecordCount.store(plan.count);
+                g_runtime.lastProxyWeightBits.store(std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight));
+            }
+        }
+        const bool candidate = t_dispatch.planBuilt && (zero || (t_dispatch.evaluatorEntries == 1 &&
             t_dispatch.prefixMatch && t_dispatch.actualAuxEligible && t_dispatch.decodeBasis == 1)) && backendMatch &&
             t_dispatch.proxyRecord && t_dispatch.topologyMatch && t_dispatch.bindingStable &&
             t_update.resetEntered && t_update.commitReturned && t_update.basisValid &&
-            t_dispatch.proxy.state == ProxyInputState::Positive;
+            t_dispatch.proxy.state == ProxyInputState::Positive && !g_runtime.stickyWriteDisabled.load();
+        if (candidate) { g_runtime.candidateShadowPlans.fetch_add(1); }
+        else if (t_dispatch.proxy.state == ProxyInputState::Positive) { g_runtime.rejectedPlans.fetch_add(1); }
+        const auto& e = t_dispatch.topology;
+        topology.site = diagnostics::Site::TopologyBuffer;
+        topology.shape = e.renderer;
+        topology.geometry = e.indexBuffer;
+        topology.base = e.data;
+        topology.resourceArgument = (static_cast<std::uint64_t>(e.dataSize) << 32) | e.maxDataSize;
+        topology.auxiliary = (static_cast<std::uint64_t>(e.offset) << 32) | e.cpuFlags;
+        topology.node = e.vertices;
+        topology.count = e.triangles;
+        topology.flag = static_cast<std::uint8_t>(e.result.status);
+        topology.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
+        topology.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_dispatch.geometry);
+        comparison.site = diagnostics::Site::TopologyCompare;
+        comparison.shape = e.result.expectedIndex;
+        comparison.geometry = e.result.actualIndex;
+        comparison.base = g_runtime.asset.topologyHash;
+        comparison.auxiliary = e.result.actualHash;
+        comparison.node = e.result.firstMismatch;
+        comparison.resourceArgument = e.width;
+        comparison.count = g_runtime.asset.triangleCount;
+        comparison.flag = topology.flag;
+        comparison.morphData = topology.morphData;
+        comparison.dispatchGeometry = topology.dispatchGeometry;
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -1135,7 +1190,8 @@ namespace ferf::retarget
             .shadowReady = g_runtime.status.shadowReady,
             .stickyWriteDisabled = g_runtime.stickyWriteDisabled.load(),
             .stableUpdates = g_runtime.stableUpdates,
-            .candidateShadowPlans = g_runtime.shadowPlans.load(),
+            .builtShadowPlans = g_runtime.builtShadowPlans.load(),
+            .candidateShadowPlans = g_runtime.candidateShadowPlans.load(),
             .mergedExecutions = g_runtime.mergedExecutions.load(),
             .zeroNativeExecutions = g_runtime.zeroNativeExecutions.load(),
             .rejectedPlans = g_runtime.rejectedPlans.load(),

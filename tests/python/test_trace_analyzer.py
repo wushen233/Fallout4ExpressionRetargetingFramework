@@ -25,6 +25,7 @@ def traces(tmp_path_factory):
     manifest = json.loads(Path(f"{prefix}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["schema"] == 3
     assert manifest["retarget"]["configured"] is True
+    assert manifest["retarget"]["builtShadowPlans"] == 9
     assert manifest["retarget"]["candidateShadowPlans"] == 7
     assert manifest["retarget"]["writeEligible"] is False
     assert manifest["retarget"]["qualifiedShadowPlans"] == 0
@@ -54,6 +55,9 @@ def test_cpp_export_to_analyzer(traces):
     assert all(w["shapeName"] == "head" and w["domainMatch"] and not w["nodeMatch"]
                for w in result["targetPartWitnesses"])
     assert len(result["retargetPlanWitnesses"]) == 2
+    assert len(result["topologyWitnesses"]) == 2
+    assert all(w["orderedMatch"] and w["indexWidth"] == 2 and not w["identityQualified"]
+               for w in result["topologyWitnesses"])
     assert all(not witness["qualified"] for witness in result["retargetPlanWitnesses"])
     assert all(row["basisFirstVertexMatches"] and row["nonnullEvaluatorAuxSlots"] == 1
                for row in result["resourceWitnesses"])
@@ -91,6 +95,7 @@ def test_adversarial_trace_integrity(traces, edit):
     assert result["incompleteScopes"] == 1
     assert result["retargetDecodeWitnesses"] == []
     assert result["retargetPlanWitnesses"] == []
+    assert result["topologyWitnesses"] == []
     assert result["targetUpdateWitnesses"] == []
     assert result["targetPartWitnesses"] == []
     assert result["retargetDecodeAttempts"] == []
@@ -139,3 +144,20 @@ def test_decode_domain_rejection_is_not_a_qualified_witness(traces):
     assert result["completeScopes"] == 1
     assert len(result["retargetDecodeAttempts"]) == 2
     assert result["retargetDecodeWitnesses"] == []
+
+
+def test_topology_association_rejects_wrong_geometry(traces):
+    metadata, original = traces["events"]
+    rows = [replace(row, dispatch_geometry="999") if row.site == 19 else row for row in original]
+    result = analyze(rows, metadata)
+    assert result["completeScopes"] == 1
+    assert result["topologyWitnesses"] == []
+
+
+def test_topology_nonordered_not_exact(traces):
+    metadata, original = traces["events"]
+    rows = [replace(row, flag=2) if row.site in (18, 19) else row for row in original]
+    result = analyze(rows, metadata)
+    assert len(result["topologyWitnesses"]) == 2
+    assert all(w["status"] == "ORIENTED_MULTISET" and not w["orderedMatch"]
+               for w in result["topologyWitnesses"])

@@ -70,7 +70,8 @@ namespace ferf::retarget
         const std::uint32_t* a_indices,
         const float* a_weights,
         void* a_geometry) noexcept;
-    bool EndDispatch(diagnostics::TraceEvent& witness) noexcept;
+    bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
+                     diagnostics::TraceEvent& comparison) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,
         const void* a_records,

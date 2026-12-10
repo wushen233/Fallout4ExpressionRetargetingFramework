@@ -113,7 +113,7 @@ bool ExportTraceFixtures(const char* path)
         std::ofstream manifest(std::string(path) + ".manifest.json");
         manifest << "{\n  \"schema\": 3,\n";
         WriteRetargetManifestTail(manifest, {.configured = true, .assetValid = true,
-            .shadowReady = true, .stableUpdates = 3, .candidateShadowPlans = 7});
+            .shadowReady = true, .stableUpdates = 3, .builtShadowPlans = 9, .candidateShadowPlans = 7});
         if (!manifest) { return false; }
     }
     capture.Start();
@@ -162,6 +162,13 @@ bool ExportTraceFixtures(const char* path)
                             .shape = 42, .geometry = 7, .morphData = 123, .base = 1000,
                             .resourceArgument = 12, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
                     });
+                    capture.Observe({.thread = 7, .site = Site::TopologyBuffer,
+                        .shape = 500, .geometry = 600, .morphData = 123, .base = 700,
+                        .resourceArgument = (std::uint64_t{24} << 32) | 24, .node = 4,
+                        .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
+                    capture.Observe({.thread = 7, .site = Site::TopologyCompare,
+                        .morphData = 123, .base = 55, .resourceArgument = 2, .auxiliary = 55,
+                        .node = 0xFFFFFFFF, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
                     capture.Observe({.thread = 7, .site = Site::RetargetPlan,
                         .geometry = 123, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});
                 }, snapshot);

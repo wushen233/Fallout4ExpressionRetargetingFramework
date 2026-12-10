@@ -99,7 +99,7 @@ try {
         $archive = Join-Path $project "build/spdlog-v1.16.0.zip"
         Invoke-WebRequest -Uri "https://github.com/gabime/spdlog/archive/refs/tags/v1.16.0.zip" -OutFile $archive
         # The package recipe and archive SHA are checked again by the staging tool.
-        $output = Join-Path $project "build/FERF-0.3.2-OG-Shadow-$($commit.Substring(0,8)).zip"
+        $output = Join-Path $project "build/FERF-0.3.3-OG-Shadow-$($commit.Substring(0,8)).zip"
         python tools/distribution/stage_candidate.py --project $project --dependency-root $DependencyRoot --recipe-root $recipeRoots --spdlog-archive $archive --dll $dll --target-inventory $inventory --output $output
     }
 } finally {
