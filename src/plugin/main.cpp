@@ -50,26 +50,11 @@ namespace
         REX::INFO("[FERF] runtime image fingerprints verified for {}", profile.name);
 
         const auto config = ferf::diagnostics::LoadConfig();
-        if (config.enableDispatcherHook) {
-            if (ferf::diagnostics::InstallDispatcherHooks(profile, base, reason)) {
-                REX::INFO("[FERF] read-only dispatcher diagnostics installed");
-            } else {
-                REX::ERROR("[FERF] dispatcher hook installation failed: {}", reason);
-            }
+        if (config.enableDispatcherHook || config.enableResetObserver) {
+            REX::WARN("[FERF] observer installation held: executable patch quiescence is unverified");
         } else {
-            REX::INFO("[FERF] dispatcher diagnostics disabled by default");
+            REX::INFO("[FERF] observer hooks disabled");
         }
-        if (config.enableResetObserver) {
-            if (ferf::diagnostics::InstallResetObserver(profile, base, reason)) {
-                REX::INFO("[FERF] read-only reset observer installed");
-            } else {
-                REX::ERROR("[FERF] reset observer installation failed: {}", reason);
-            }
-        } else {
-            REX::INFO("[FERF] reset observer disabled by default");
-        }
-
-        ferf::diagnostics::RegisterMessageListener();
         return true;
     }
 }

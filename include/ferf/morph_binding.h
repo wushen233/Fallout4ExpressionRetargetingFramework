@@ -37,7 +37,9 @@ namespace ferf
         InvalidVertexCounts,
         VertexDomainMismatch,
         NotBound,
-        WrongGeneration
+        AlreadyBound,
+        UnsupportedLayout,
+        DuplicateRecord
     };
 
     struct ResourceKey
@@ -53,6 +55,8 @@ namespace ferf
     {
         std::uint32_t vertexCount = 0;
         std::uint64_t topologyHash = 0;
+
+        [[nodiscard]] friend bool operator==(const GeometryDomain&, const GeometryDomain&) = default;
     };
 
     struct MorphRecordView
@@ -98,6 +102,9 @@ namespace ferf
         std::uintptr_t recordAddress = 0;
         float weight = 0.0F;
         std::uint32_t sourceChannel = 0;
+        std::uint32_t ordinal = 0;
+        RecordLayout layout = RecordLayout::Primary;
+        std::uintptr_t auxiliary = 0;
     };
 
     struct PlannedRecord
@@ -121,7 +128,10 @@ namespace ferf
         UnsupportedRecordType,
         VertexDomainMismatch,
         CapacityExceeded,
-        WeightOverflow
+        WeightOverflow,
+        WrongResource,
+        UnsupportedLayout,
+        UnsupportedAuxiliary
     };
 
     class BatchPlanner
@@ -129,6 +139,8 @@ namespace ferf
     public:
         [[nodiscard]] PlanError Build(
             const MorphCatalog& a_catalog,
+            ResourceKey a_currentKey,
+            GeometryDomain a_currentDomain,
             PlanMode a_mode,
             const std::array<bool, kNativeChannelCount>& a_replacedChannels,
             std::span<const NativeContribution> a_native,

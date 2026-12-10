@@ -23,8 +23,15 @@ namespace
 
 #define FERF_CHECK(expression) Check((expression), #expression, __LINE__)
 
+bool TestDiagnosticRing();
+bool TestObserverAbi();
+bool TestTraceAndPatch();
+
 int main()
 {
+    FERF_CHECK(TestDiagnosticRing());
+    FERF_CHECK(TestObserverAbi());
+    FERF_CHECK(TestTraceAndPatch());
     FERF_CHECK(ferf::kPluginName == "FERF");
     FERF_CHECK(ferf::kStage == "FERF-02");
     FERF_CHECK(ferf::PackRuntimeVersion(1, 10, 163) == 0x010A0A30);
@@ -126,7 +133,7 @@ int main()
         .type = ferf::RecordType::Diff,
         .ordinal = 300,
         .packedVertexCount = 8,
-        .modelVertexCount = 10,
+        .modelVertexCount = 12,
         .recordAddress = 0x70001000,
         .hasData = true,
     }) == ferf::BindingError::None);
@@ -142,6 +149,8 @@ int main()
     }) == ferf::BindingError::None);
     FERF_CHECK(morphCatalog.Add(ferf::MorphRecordView{
         .name = "JournalHigh",
+        .packedVertexCount = 4,
+        .modelVertexCount = 12,
         .recordAddress = 0x70002038,
         .hasData = true,
     }) == ferf::BindingError::DuplicateName);
@@ -152,16 +161,39 @@ int main()
         .recordAddress = 0x70003000,
         .hasData = true,
     }) == ferf::BindingError::UnsupportedRecordType);
-    FERF_CHECK(morphCatalog.Bind(
-        ferf::ResourceKey{ 0x100, 0x200, 7 },
-        ferf::GeometryDomain{ 12, 0xABC }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add({
+        .name = "NativeJaw",
+        .ordinal = 2,
+        .packedVertexCount = 4,
+        .modelVertexCount = 12,
+        .recordAddress = 0x70004000,
+        .hasData = true,
+    }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add({
+        .name = "NativeSmile",
+        .ordinal = 17,
+        .packedVertexCount = 4,
+        .modelVertexCount = 12,
+        .recordAddress = 0x70005000,
+        .hasData = true,
+    }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add({
+        .name = "SecondaryDiff",
+        .layout = ferf::RecordLayout::Secondary,
+        .recordAddress = 0x70003000,
+        .hasData = true,
+    }) == ferf::BindingError::UnsupportedLayout);
+    const ferf::ResourceKey resource{ 0x100, 0x200, 7 };
+    const ferf::GeometryDomain domain{ 12, 0xABC };
+    FERF_CHECK(morphCatalog.Bind(resource, domain) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add({}) == ferf::BindingError::AlreadyBound);
     FERF_CHECK(morphCatalog.IsBound());
     FERF_CHECK(morphCatalog.Find("FERF_Test_Mouth_Open") != nullptr);
     FERF_CHECK(morphCatalog.Find("FERF_Test_Mouth_Open")->ordinal == 300);
 
     std::array<ferf::NativeContribution, 2> nativeContributions{ {
-        { 0x70004000, 0.5F, 2 },
-        { 0x70005000, 0.25F, 17 },
+        { 0x70004000, 0.5F, 2, 2 },
+        { 0x70005000, 0.25F, 17, 17 },
     } };
     std::array<ferf::Contribution, 2> proxyContributions{ {
         { "FERF_Test_Mouth_Open", 0.75F },
@@ -172,6 +204,7 @@ int main()
     ferf::BatchPlanner planner;
     auto planError = planner.Build(
         morphCatalog,
+        resource, domain,
         ferf::PlanMode::Additive,
         {},
         nativeContributions,
@@ -184,6 +217,7 @@ int main()
     replaced[2] = true;
     planError = planner.Build(
         morphCatalog,
+        resource, domain,
         ferf::PlanMode::ReplaceMapped,
         replaced,
         nativeContributions,
@@ -196,23 +230,64 @@ int main()
     proxyContributions[0] = ferf::Contribution{ "Missing", 0.5F };
     planError = planner.Build(
         morphCatalog,
+        resource, domain,
         ferf::PlanMode::Additive,
         {},
         nativeContributions,
         proxyContributions,
         planOutput);
     FERF_CHECK(planError == ferf::PlanError::UnknownTarget);
+    FERF_CHECK(planner.LastPlan().empty());
+    FERF_CHECK(planOutput[0].recordAddress == 0x70005000);
 
     std::array<ferf::PlannedRecord, 2> tooSmall{};
     proxyContributions[0] = ferf::Contribution{ "FERF_Test_Mouth_Open", 0.5F };
     planError = planner.Build(
         morphCatalog,
+        resource, domain,
         ferf::PlanMode::Additive,
         {},
         nativeContributions,
         proxyContributions,
         tooSmall);
     FERF_CHECK(planError == ferf::PlanError::CapacityExceeded);
+    FERF_CHECK(planner.LastPlan().empty());
+    FERF_CHECK(tooSmall[0].recordAddress == 0);
+
+    FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+        {}, {}, proxyContributions, planOutput) == ferf::PlanError::None);
+    FERF_CHECK(planner.LastPlan().size() == 2);
+    FERF_CHECK(planner.LastPlan()[0].recordAddress == 0x70001000);
+
+    auto stale = resource;
+    ++stale.generation;
+    FERF_CHECK(planner.Build(morphCatalog, stale, domain, ferf::PlanMode::Additive,
+        {}, {}, proxyContributions, planOutput) == ferf::PlanError::WrongResource);
+    FERF_CHECK(planner.LastPlan().empty());
+    FERF_CHECK(planner.Build(morphCatalog, resource, {12, 0xDEF}, ferf::PlanMode::Additive,
+        {}, {}, proxyContributions, planOutput) == ferf::PlanError::VertexDomainMismatch);
+
+    nativeContributions[1] = nativeContributions[0];
+    nativeContributions[1].weight = 0.75F;
+    FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+        {}, nativeContributions, {}, planOutput) == ferf::PlanError::None);
+    FERF_CHECK(planner.LastPlan().size() == 2);
+    FERF_CHECK(planOutput[0].weight == 0.5F && planOutput[1].weight == 0.75F);
+    nativeContributions[1].auxiliary = 0x80000000;
+    FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+        {}, nativeContributions, {}, planOutput) == ferf::PlanError::UnsupportedAuxiliary);
+    nativeContributions[1].auxiliary = 0;
+    ++nativeContributions[1].ordinal;
+    FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+        {}, nativeContributions, {}, planOutput) == ferf::PlanError::InvalidNativeRecord);
+
+    proxyContributions[1] = proxyContributions[0];
+    proxyContributions[1].weight = 0.75F;
+    FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+        {}, {}, proxyContributions, planOutput) == ferf::PlanError::WeightOverflow);
+    FERF_CHECK(planner.LastPlan().empty());
+    FERF_CHECK(morphCatalog.Bind(stale, domain) == ferf::BindingError::AlreadyBound);
+    FERF_CHECK(!morphCatalog.IsBound() && morphCatalog.Records().empty());
 
     if (g_failures != 0) {
         std::fprintf(stderr, "%d test(s) failed\n", g_failures);

@@ -4,6 +4,10 @@
 
 FERF-02 — Native reset contract and record-batch injection validation.
 
+FERF-02R1 supersedes the experimental 0.2.0 observer build. The 0.2.1
+candidate supports the isolated loader check only. See
+[G5 preparation](FERF-02R1-G5.md) for the current HOLD gate.
+
 ## Repository
 
 - Public: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework`

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace ferf
 {
@@ -18,7 +19,7 @@ namespace ferf
             std::uintptr_t a_address) noexcept
         {
             for (std::size_t index = 0; index < a_count; ++index) {
-                if (a_plan[index].recordAddress == a_address) {
+                if (a_plan[index].proxy && a_plan[index].recordAddress == a_address) {
                     return index;
                 }
             }
@@ -28,6 +29,9 @@ namespace ferf
 
     BindingError MorphCatalog::Add(MorphRecordView a_record)
     {
+        if (_bound) {
+            return BindingError::AlreadyBound;
+        }
         if (a_record.name.empty()) {
             return BindingError::EmptyName;
         }
@@ -40,11 +44,19 @@ namespace ferf
         if (!IsDiff(a_record)) {
             return BindingError::UnsupportedRecordType;
         }
-        if (a_record.packedVertexCount > a_record.modelVertexCount) {
+        if (a_record.layout != RecordLayout::Primary) {
+            return BindingError::UnsupportedLayout;
+        }
+        if (a_record.packedVertexCount == 0 || a_record.packedVertexCount > a_record.modelVertexCount) {
             return BindingError::InvalidVertexCounts;
         }
         if (Find(a_record.name)) {
             return BindingError::DuplicateName;
+        }
+        if (std::ranges::any_of(_records, [&](const auto& record) {
+                return record.recordAddress == a_record.recordAddress || record.ordinal == a_record.ordinal;
+            })) {
+            return BindingError::DuplicateRecord;
         }
         _records.push_back(std::move(a_record));
         return BindingError::None;
@@ -52,11 +64,21 @@ namespace ferf
 
     BindingError MorphCatalog::Bind(ResourceKey a_key, GeometryDomain a_domain)
     {
-        if (a_key.resourceId == 0 || a_key.generation == 0) {
+        if (_bound) {
+            if (_key == a_key && _domain == a_domain) {
+                return BindingError::None;
+            }
+            Clear();
+            return BindingError::AlreadyBound;
+        }
+        if (a_key.resourceId == 0 || a_key.headPartId == 0 || a_key.generation == 0) {
             return BindingError::NotBound;
         }
+        if (a_domain.vertexCount == 0 || a_domain.topologyHash == 0) {
+            return BindingError::VertexDomainMismatch;
+        }
         for (const auto& record : _records) {
-            if (record.modelVertexCount > a_domain.vertexCount) {
+            if (record.modelVertexCount != a_domain.vertexCount) {
                 return BindingError::VertexDomainMismatch;
             }
         }
@@ -106,6 +128,8 @@ namespace ferf
 
     PlanError BatchPlanner::Build(
         const MorphCatalog& a_catalog,
+        ResourceKey a_currentKey,
+        GeometryDomain a_currentDomain,
         PlanMode a_mode,
         const std::array<bool, kNativeChannelCount>& a_replacedChannels,
         std::span<const NativeContribution> a_native,
@@ -117,8 +141,14 @@ namespace ferf
         if (!a_catalog.IsBound()) {
             return PlanError::CatalogNotBound;
         }
+        if (a_catalog.Key() != a_currentKey) {
+            return PlanError::WrongResource;
+        }
+        if (a_catalog.Domain() != a_currentDomain) {
+            return PlanError::VertexDomainMismatch;
+        }
         const auto limit = std::min(a_output.size(), a_maxRecords);
-        std::size_t count = 0;
+        std::vector<PlannedRecord> pending;
 
         const auto append = [&](std::uintptr_t a_address,
                                 float a_weight,
@@ -127,25 +157,24 @@ namespace ferf
             if (!std::isfinite(a_weight)) {
                 return a_proxy ? PlanError::InvalidProxyWeight : PlanError::InvalidNativeWeight;
             }
-            const auto existing = FindRecord(a_output, count, a_address);
-            if (existing != count) {
-                const auto combined = a_output[existing].weight + a_weight;
-                if (!std::isfinite(combined)) {
+            const auto existing = a_proxy ? FindRecord(pending, pending.size(), a_address) : pending.size();
+            if (existing != pending.size()) {
+                const auto combined = pending[existing].weight + a_weight;
+                if (!std::isfinite(combined) || combined > 1.0F) {
                     return PlanError::WeightOverflow;
                 }
-                a_output[existing].weight = combined;
-                a_output[existing].proxy = a_output[existing].proxy || a_proxy;
+                pending[existing].weight = combined;
                 return PlanError::None;
             }
-            if (count >= limit) {
+            if (pending.size() >= limit) {
                 return PlanError::CapacityExceeded;
             }
-            a_output[count++] = PlannedRecord{
+            pending.push_back(PlannedRecord{
                 a_address,
                 a_weight,
                 a_sourceChannel,
                 a_proxy
-            };
+            });
             return PlanError::None;
         };
 
@@ -153,7 +182,15 @@ namespace ferf
             if (native.sourceChannel >= kNativeChannelCount) {
                 return PlanError::InvalidSourceChannel;
             }
-            if (native.recordAddress == 0) {
+            if (native.auxiliary != 0) {
+                return PlanError::UnsupportedAuxiliary;
+            }
+            if (native.layout != RecordLayout::Primary) {
+                return PlanError::UnsupportedLayout;
+            }
+            if (!std::ranges::any_of(a_catalog.Records(), [&](const auto& record) {
+                    return record.recordAddress == native.recordAddress && record.ordinal == native.ordinal;
+                })) {
                 return PlanError::InvalidNativeRecord;
             }
             if (!std::isfinite(native.weight) || native.weight < 0.0F || native.weight > 1.0F) {
@@ -198,7 +235,8 @@ namespace ferf
             }
         }
 
-        _lastPlan.assign(a_output.begin(), a_output.begin() + static_cast<std::ptrdiff_t>(count));
+        _lastPlan = std::move(pending);
+        std::ranges::copy(_lastPlan, a_output.begin());
         return PlanError::None;
     }
 
