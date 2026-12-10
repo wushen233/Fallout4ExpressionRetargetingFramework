@@ -17,7 +17,11 @@ def zip_bytes(*names):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name in names:
-            archive.writestr(name, "test")
+            # Preserve raw malformed names even on Windows, where ZipInfo
+            # normalizes path separators during initialization.
+            entry = zipfile.ZipInfo("fixture")
+            entry.filename = name
+            archive.writestr(entry, "test")
     return buffer.getvalue()
 
 

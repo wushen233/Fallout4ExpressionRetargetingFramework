@@ -54,9 +54,11 @@ def archive_files(data: bytes) -> set[str]:
             raise ValueError("archive CRC mismatch")
         names = set()
         for item in archive.infolist():
-            name = item.filename.rstrip("/")
+            # ZipInfo.filename may normalize Windows separators or truncate NULs.
+            # Inspect the original central-directory name before normalization.
+            name = item.orig_filename.rstrip("/")
             parts = PurePosixPath(name)
-            if not name or "\\" in name or parts.is_absolute() or ".." in parts.parts or ":" in name:
+            if not name or "\\" in name or "\0" in name or parts.is_absolute() or ".." in parts.parts or ":" in name:
                 raise ValueError(f"unsafe archive member: {name}")
             key = name.casefold()
             if key in names:
@@ -233,6 +235,10 @@ def main() -> None:
                  "EnableRetargetExecutor", "EnableRetargetWrite", "QualifyResource", "AllowVerifiedCET"):
         if not re.search(r"(?m)^" + name + r"=0\s*$", ini):
             raise ValueError(f"default-off setting missing: {name}")
+
+    shadow = (project / "config/FERF.Shinano-Shadow.ini").read_text(encoding="utf-8")
+    if not re.search(r"(?m)^EnableRetargetWrite=0\s*$", shadow):
+        raise ValueError("Shadow configuration must keep proxy writes disabled")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():

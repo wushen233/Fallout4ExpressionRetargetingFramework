@@ -39,6 +39,13 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Validate packaging gates
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pytest
+          python -m pytest tests/python/test_distribution_stage.py -q
+          python tools/research/check_repository_policy.py
+
       - name: Compile and stage FERF with pinned upstream
         shell: pwsh
         run: ./tools/build/compile-upstream.ps1 -StageCandidate
