@@ -22,6 +22,19 @@ namespace ferf::runtime
         std::array<std::uint8_t, 16> applyMorphsPrologue{};
         std::uint32_t batchCallRva = 0;
         std::uint32_t singleCallRva = 0;
+        std::uint32_t resetHelperRva = 0;
+        std::array<std::uint8_t, 16> resetHelperPrologue{};
+        std::uint32_t resetCall1Rva = 0;
+        std::uint32_t resetCall2Rva = 0;
+        std::uint32_t normalCommitRva = 0;
+        std::array<std::uint8_t, 16> normalCommitPrologue{};
+        std::uint32_t featureCommitRva = 0;
+        std::array<std::uint8_t, 16> featureCommitPrologue{};
+        std::uint32_t normalCommitCallRva = 0;
+        std::uint32_t featureCommitCallRva = 0;
+        std::uint32_t headBatchCallRva = 0;
+        std::uint32_t headBatchWrapperRva = 0;
+        std::array<std::uint8_t, 16> headBatchWrapperPrologue{};
     };
 
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;

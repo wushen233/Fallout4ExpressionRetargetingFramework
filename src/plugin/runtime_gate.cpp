@@ -13,6 +13,33 @@ namespace ferf::runtime
             0x57
         };
 
+        constexpr std::array<std::uint8_t, 16> kResetHelperPrologue{
+            0x48, 0x89, 0x5C, 0x24, 0x10,
+            0x48, 0x89, 0x74, 0x24, 0x18,
+            0x57, 0x48, 0x83, 0xEC, 0x30, 0x48
+        };
+
+        constexpr std::array<std::uint8_t, 16> kCommitPrologue{
+            0x48, 0x89, 0x5C, 0x24, 0x08,
+            0x48, 0x89, 0x6C, 0x24, 0x10,
+            0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+        };
+
+        constexpr std::array<std::uint8_t, 16> kFeatureCommitPrologue{
+            0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20, 0x41,
+            0x56, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x89, 0x68
+        };
+
+        constexpr std::array<std::uint8_t, 16> kOgHeadBatchPrologue{
+            0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x81,
+            0xEC, 0xF0, 0x01, 0x00, 0x00, 0xF3, 0x0F, 0x10
+        };
+
+        constexpr std::array<std::uint8_t, 16> kAeHeadBatchPrologue{
+            0x40, 0x53, 0x48, 0x81, 0xEC, 0xF0, 0x01, 0x00,
+            0x00, 0xF3, 0x0F, 0x10, 0x05, 0x27, 0x0B, 0x24
+        };
+
         // Evidence: FERF-01 native binary audit. Both profiles share the same
         // first-16-byte prologue, but the RVAs and CALL displacements differ.
         constexpr Profile kOg{
@@ -21,7 +48,20 @@ namespace ferf::runtime
             0x683C90,
             kApplyMorphsPrologue,
             0x685E0E,
-            0x685EA2
+            0x685EA2,
+            0x678E40,
+            kResetHelperPrologue,
+            0x685B56,
+            0x685BC8,
+            0x1BC3540,
+            kCommitPrologue,
+            0x1BC3650,
+            kFeatureCommitPrologue,
+            0x678F68,
+            0x678F25,
+            0x685C0F,
+            0x685C80,
+            kOgHeadBatchPrologue
         };
 
         constexpr Profile kAe{
@@ -30,7 +70,20 @@ namespace ferf::runtime
             0x6E6980,
             kApplyMorphsPrologue,
             0x6E8CDB,
-            0x6E8D62
+            0x6E8D62,
+            0x6DE390,
+            kResetHelperPrologue,
+            0x6E87F4,
+            0x6E886A,
+            0x16E4F60,
+            kCommitPrologue,
+            0x16E5060,
+            kFeatureCommitPrologue,
+            0x6DE47E,
+            0x6DE456,
+            0x6E88B1,
+            0x6E8920,
+            kAeHeadBatchPrologue
         };
     }
 
@@ -94,6 +147,28 @@ namespace ferf::runtime
             }
             return true;
         }
+
+        [[nodiscard]] bool VerifyFunction(
+            std::uintptr_t a_moduleBase,
+            std::uint32_t a_rva,
+            const std::array<std::uint8_t, 16>& a_prologue,
+            std::string_view a_name,
+            std::string& a_reason)
+        {
+            const auto address = a_moduleBase + a_rva;
+            if (!IsReadable(address, a_prologue.size())) {
+                a_reason = std::string(a_name) + " is not readable";
+                return false;
+            }
+            if (std::memcmp(
+                    reinterpret_cast<const void*>(address),
+                    a_prologue.data(),
+                    a_prologue.size()) != 0) {
+                a_reason = std::string(a_name) + " prologue fingerprint mismatch";
+                return false;
+            }
+            return true;
+        }
     }
 
     bool VerifyImage(
@@ -128,6 +203,65 @@ namespace ferf::runtime
                 a_moduleBase,
                 a_profile.singleCallRva,
                 a_profile.applyMorphsRva,
+                a_reason)) {
+            return false;
+        }
+        if (!VerifyFunction(
+                a_moduleBase,
+                a_profile.resetHelperRva,
+                a_profile.resetHelperPrologue,
+                "reset helper",
+                a_reason)) {
+            return false;
+        }
+        if (!VerifyCallSite(
+                a_moduleBase,
+                a_profile.resetCall1Rva,
+                a_profile.resetHelperRva,
+                a_reason) ||
+            !VerifyCallSite(
+                a_moduleBase,
+                a_profile.resetCall2Rva,
+                a_profile.resetHelperRva,
+                a_reason)) {
+            return false;
+        }
+        if (!VerifyFunction(
+                a_moduleBase,
+                a_profile.normalCommitRva,
+                a_profile.normalCommitPrologue,
+                "normal reset commit",
+                a_reason) ||
+            !VerifyFunction(
+                a_moduleBase,
+                a_profile.featureCommitRva,
+                a_profile.featureCommitPrologue,
+                "feature reset commit",
+                a_reason)) {
+            return false;
+        }
+        if (!VerifyCallSite(
+                a_moduleBase,
+                a_profile.normalCommitCallRva,
+                a_profile.normalCommitRva,
+                a_reason) ||
+            !VerifyCallSite(
+                a_moduleBase,
+                a_profile.featureCommitCallRva,
+                a_profile.featureCommitRva,
+                a_reason)) {
+            return false;
+        }
+        if (!VerifyCallSite(
+                a_moduleBase,
+                a_profile.headBatchCallRva,
+                a_profile.headBatchWrapperRva,
+                a_reason) ||
+            !VerifyFunction(
+                a_moduleBase,
+                a_profile.headBatchWrapperRva,
+                a_profile.headBatchWrapperPrologue,
+                "head batch wrapper",
                 a_reason)) {
             return false;
         }

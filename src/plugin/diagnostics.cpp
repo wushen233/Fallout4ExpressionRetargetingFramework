@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <span>
 
 namespace ferf::diagnostics
 {
@@ -12,6 +13,7 @@ namespace ferf::diagnostics
         constexpr std::string_view kConfigPath = "Data/F4SE/Plugins/FERF/FERF.ini";
         constexpr std::size_t kHookSize = 5;
         constexpr std::size_t kTrampolineSize = 14;
+        constexpr std::size_t kEventCapacity = 256;
 
         struct HookSite
         {
@@ -24,10 +26,108 @@ namespace ferf::diagnostics
         DispatchStats g_stats;
         HookSite g_batch;
         HookSite g_single;
+        HookSite g_resetCall1;
+        HookSite g_resetCall2;
+        HookSite g_commitNormal;
+        HookSite g_commitFeature;
+        HookSite g_headBatch;
         std::atomic_bool g_installed{ false };
+        std::atomic_bool g_eventCapture{ false };
+        std::atomic<std::uint64_t> g_eventSequence{ 0 };
+        std::array<DiagnosticEvent, kEventCapacity> g_events{};
 
         using ApplyMorphsFn = void (*)(void*, std::uint32_t, std::uint32_t*, float*, RE::BSTriShape*);
+        using ResetHelperFn = void (*)(void*, void*);
+        using CommitFn = void (*)(void*, const void*, bool);
+        using HeadBatchFn = void (*)(void*, void*);
         ApplyMorphsFn g_applyMorphs = nullptr;
+        ResetHelperFn g_resetHelperFn = nullptr;
+        CommitFn g_commitNormalFn = nullptr;
+        CommitFn g_commitFeatureFn = nullptr;
+        HeadBatchFn g_headBatchFn = nullptr;
+
+        struct GeometrySample
+        {
+            std::uintptr_t dynamic = 0;
+            std::uint32_t vertexCount = 0;
+            std::uint64_t hash = 0;
+        };
+
+        [[nodiscard]] bool IsReadable(std::uintptr_t a_address, std::size_t a_size)
+        {
+            if (a_address == 0) {
+                return false;
+            }
+            MEMORY_BASIC_INFORMATION info{};
+            if (VirtualQuery(reinterpret_cast<const void*>(a_address), &info, sizeof(info)) == 0) {
+                return false;
+            }
+            if (info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+                return false;
+            }
+            const auto regionEnd =
+                reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+            return a_address + a_size <= regionEnd;
+        }
+
+        [[nodiscard]] std::uint64_t HashBytes(const void* a_data, std::size_t a_size)
+        {
+            constexpr std::uint64_t kOffset = 0xCBF29CE484222325ULL;
+            constexpr std::uint64_t kPrime = 0x100000001B3ULL;
+            std::uint64_t hash = kOffset;
+            const auto* bytes = static_cast<const std::uint8_t*>(a_data);
+            for (std::size_t index = 0; index < a_size; ++index) {
+                hash ^= bytes[index];
+                hash *= kPrime;
+            }
+            return hash;
+        }
+
+        [[nodiscard]] GeometrySample SampleGeometry(
+            const void* a_geometry,
+            const void* a_base) noexcept
+        {
+            static_cast<void>(a_base);
+            GeometrySample sample;
+            const auto geometry = reinterpret_cast<std::uintptr_t>(a_geometry);
+            if (!IsReadable(geometry, 0x188)) {
+                return sample;
+            }
+            std::memcpy(&sample.vertexCount, reinterpret_cast<const void*>(geometry + 0x164), sizeof(std::uint16_t));
+            std::memcpy(&sample.dynamic, reinterpret_cast<const void*>(geometry + 0x180), sizeof(std::uintptr_t));
+            if (sample.dynamic != 0 && IsReadable(sample.dynamic, 64)) {
+                sample.hash = HashBytes(reinterpret_cast<const void*>(sample.dynamic), 64);
+            }
+            return sample;
+        }
+
+        void PushEvent(
+            EventKind a_kind,
+            std::uintptr_t a_geometry,
+            std::uintptr_t a_base,
+            const GeometrySample& a_before,
+            const GeometrySample& a_after,
+            std::uint32_t a_count = 0) noexcept
+        {
+            if (!g_eventCapture.load(std::memory_order_relaxed)) {
+                return;
+            }
+            const auto sequence = g_eventSequence.fetch_add(1, std::memory_order_relaxed) + 1;
+            auto& event = g_events[(sequence - 1) % kEventCapacity];
+            event = DiagnosticEvent{
+                sequence,
+                a_kind,
+                GetCurrentThreadId(),
+                a_geometry,
+                a_base,
+                a_after.dynamic != 0 ? a_after.dynamic : a_before.dynamic,
+                a_after.vertexCount != 0 ? a_after.vertexCount : a_before.vertexCount,
+                a_before.hash,
+                a_after.hash,
+                a_base != 0 && IsReadable(a_base, 64) ? HashBytes(reinterpret_cast<const void*>(a_base), 64) : 0,
+                a_count
+            };
+        }
 
         [[nodiscard]] std::string Trim(std::string a_value)
         {
@@ -232,6 +332,58 @@ namespace ferf::diagnostics
             return restored;
         }
 
+        [[nodiscard]] bool InstallCallHook(
+            std::uintptr_t a_moduleBase,
+            std::uint32_t a_callRva,
+            std::uint32_t a_targetRva,
+            void* a_detour,
+            HookSite& a_site,
+            std::string& a_reason)
+        {
+            std::uintptr_t trampoline = 0;
+            const auto callSite = a_moduleBase + a_callRva;
+            if (!AllocateNear(callSite, trampoline, a_reason) ||
+                !WriteTrampoline(trampoline, a_detour, a_reason)) {
+                if (trampoline != 0) {
+                    VirtualFree(reinterpret_cast<void*>(trampoline), 0, MEM_RELEASE);
+                }
+                return false;
+            }
+            a_site.trampoline = trampoline;
+            if (!PatchCall(
+                    callSite,
+                    trampoline,
+                    a_moduleBase + a_targetRva,
+                    a_site,
+                    a_reason)) {
+                if (!a_site.patched) {
+                    VirtualFree(reinterpret_cast<void*>(trampoline), 0, MEM_RELEASE);
+                    a_site.trampoline = 0;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        void RollbackSites(
+            std::span<HookSite* const> a_sites,
+            std::string& a_reason) noexcept
+        {
+            for (auto* site : a_sites) {
+                if (!site) {
+                    continue;
+                }
+                if (site->patched && !RestoreCall(*site)) {
+                    a_reason += "; one CALL site remains patched";
+                    continue;
+                }
+                if (!site->patched && site->trampoline != 0) {
+                    VirtualFree(reinterpret_cast<void*>(site->trampoline), 0, MEM_RELEASE);
+                    site->trampoline = 0;
+                }
+            }
+        }
+
         void OnDispatch(
             void* a_morphData,
             std::uint32_t a_count,
@@ -257,8 +409,106 @@ namespace ferf::diagnostics
             }
 
             if (g_applyMorphs) {
+                const auto before = SampleGeometry(a_geometry, nullptr);
                 g_applyMorphs(a_morphData, a_count, a_indices, a_weights, a_geometry);
+                const auto after = SampleGeometry(a_geometry, nullptr);
+                PushEvent(
+                    EventKind::MorphDispatch,
+                    reinterpret_cast<std::uintptr_t>(a_geometry),
+                    0,
+                    before,
+                    after,
+                    a_count);
             }
+        }
+
+        void ObserveResetCall(
+            EventKind a_kind,
+            void* a_manager,
+            void* a_geometry) noexcept
+        {
+            if (!g_resetHelperFn) {
+                return;
+            }
+            const auto before = SampleGeometry(a_geometry, nullptr);
+            g_resetHelperFn(a_manager, a_geometry);
+            const auto after = SampleGeometry(a_geometry, nullptr);
+            PushEvent(
+                a_kind,
+                reinterpret_cast<std::uintptr_t>(a_geometry),
+                0,
+                before,
+                after);
+        }
+
+        void OnResetCall1(void* a_manager, void* a_geometry) noexcept
+        {
+            ObserveResetCall(EventKind::ResetCall1, a_manager, a_geometry);
+        }
+
+        void OnResetCall2(void* a_manager, void* a_geometry) noexcept
+        {
+            ObserveResetCall(EventKind::ResetCall2, a_manager, a_geometry);
+        }
+
+        void ObserveResetCommit(
+            EventKind a_kind,
+            void* a_geometry,
+            const void* a_base,
+            bool a_auxiliary,
+            CommitFn a_commit) noexcept
+        {
+            if (!a_commit) {
+                return;
+            }
+            const auto before = SampleGeometry(a_geometry, a_base);
+            a_commit(a_geometry, a_base, a_auxiliary);
+            const auto after = SampleGeometry(a_geometry, a_base);
+            PushEvent(
+                a_kind,
+                reinterpret_cast<std::uintptr_t>(a_geometry),
+                reinterpret_cast<std::uintptr_t>(a_base),
+                before,
+                after);
+        }
+
+        void OnResetCommitNormal(void* a_geometry, const void* a_base, bool a_auxiliary) noexcept
+        {
+            ObserveResetCommit(
+                EventKind::ResetCommitNormal,
+                a_geometry,
+                a_base,
+                a_auxiliary,
+                g_commitNormalFn);
+        }
+
+        void OnResetCommitFeature(void* a_geometry, const void* a_base, bool a_auxiliary) noexcept
+        {
+            ObserveResetCommit(
+                EventKind::ResetCommitFeature,
+                a_geometry,
+                a_base,
+                a_auxiliary,
+                g_commitFeatureFn);
+        }
+
+        void OnHeadBatch(void* a_node, void* a_morphData) noexcept
+        {
+            const void* geometry = nullptr;
+            if (a_morphData && IsReadable(reinterpret_cast<std::uintptr_t>(a_morphData), sizeof(void*))) {
+                std::memcpy(&geometry, a_morphData, sizeof(void*));
+            }
+            const auto before = SampleGeometry(geometry, nullptr);
+            if (g_headBatchFn) {
+                g_headBatchFn(a_node, a_morphData);
+            }
+            const auto after = SampleGeometry(geometry, nullptr);
+            PushEvent(
+                EventKind::HeadBatchDispatch,
+                reinterpret_cast<std::uintptr_t>(geometry),
+                0,
+                before,
+                after);
         }
 
         void OnF4SEMessage(F4SE::MessagingInterface::Message* a_message)
@@ -299,6 +549,8 @@ namespace ferf::diagnostics
             const auto value = Trim(line.substr(separator + 1));
             if (section == "Diagnostics" && key == "EnableDispatcherHook") {
                 config.enableDispatcherHook = ParseBool(value);
+            } else if (section == "Diagnostics" && key == "EnableResetObserver") {
+                config.enableResetObserver = ParseBool(value);
             }
         }
         return config;
@@ -319,66 +571,121 @@ namespace ferf::diagnostics
             return false;
         }
 
+        g_applyMorphs = reinterpret_cast<ApplyMorphsFn>(a_moduleBase + a_profile.applyMorphsRva);
         // F4SE loads plugins before the render loop. The sites are re-read and
         // byte-verified immediately before each write; threads are not
         // suspended, so this remains a plugin-load-time operation.
-        const auto batchSite = a_moduleBase + a_profile.batchCallRva;
-        const auto singleSite = a_moduleBase + a_profile.singleCallRva;
-        std::uintptr_t batchTrampoline = 0;
-        std::uintptr_t singleTrampoline = 0;
-        if (!AllocateNear(batchSite, batchTrampoline, a_reason) ||
-            !AllocateNear(singleSite, singleTrampoline, a_reason)) {
-            if (batchTrampoline != 0) {
-                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            }
-            if (singleTrampoline != 0) {
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            }
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.batchCallRva,
+                a_profile.applyMorphsRva,
+                reinterpret_cast<void*>(&OnDispatch),
+                g_batch,
+                a_reason)) {
             return false;
         }
-        if (!WriteTrampoline(batchTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason) ||
-            !WriteTrampoline(singleTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason)) {
-            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            return false;
-        }
-
-        g_applyMorphs = reinterpret_cast<ApplyMorphsFn>(a_moduleBase + a_profile.applyMorphsRva);
-        const auto applyMorphs = a_moduleBase + a_profile.applyMorphsRva;
-        if (!PatchCall(batchSite, batchTrampoline, applyMorphs, g_batch, a_reason)) {
-            if (!g_batch.patched) {
-                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            } else {
-                // The batch site may still point at this trampoline. Keep it
-                // alive; the unused single trampoline can be released.
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            }
-            return false;
-        }
-        if (!PatchCall(singleSite, singleTrampoline, applyMorphs, g_single, a_reason)) {
-            const bool singleStillPatched = g_single.patched;
-            const bool batchRestored = RestoreCall(g_batch);
-            if (singleStillPatched) {
-                a_reason += "; single CALL site remains patched";
-            }
-            if (!batchRestored) {
-                a_reason += "; batch CALL site remains patched";
-            }
-            if (singleStillPatched || !batchRestored) {
-                // Keep any trampoline a still-patched site may reference;
-                // free only the allocation proven unused.
-                if (batchRestored) {
-                    VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-                }
-                return false;
-            }
-            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.singleCallRva,
+                a_profile.applyMorphsRva,
+                reinterpret_cast<void*>(&OnDispatch),
+                g_single,
+                a_reason)) {
+            std::array<HookSite*, 1> sites{ &g_batch };
+            RollbackSites(sites, a_reason);
             return false;
         }
         g_installed.store(true, std::memory_order_release);
         return true;
+    }
+
+    bool InstallResetObserver(
+        const runtime::Profile& a_profile,
+        std::uintptr_t a_moduleBase,
+        std::string& a_reason)
+    {
+        if (a_profile.kind == runtime::Kind::Unsupported) {
+            a_reason = "unsupported runtime";
+            return false;
+        }
+
+        g_resetHelperFn = reinterpret_cast<ResetHelperFn>(a_moduleBase + a_profile.resetHelperRva);
+        g_commitNormalFn = reinterpret_cast<CommitFn>(a_moduleBase + a_profile.normalCommitRva);
+        g_commitFeatureFn = reinterpret_cast<CommitFn>(a_moduleBase + a_profile.featureCommitRva);
+        g_headBatchFn = reinterpret_cast<HeadBatchFn>(a_moduleBase + a_profile.headBatchWrapperRva);
+
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.resetCall1Rva,
+                a_profile.resetHelperRva,
+                reinterpret_cast<void*>(&OnResetCall1),
+                g_resetCall1,
+                a_reason)) {
+            return false;
+        }
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.resetCall2Rva,
+                a_profile.resetHelperRva,
+                reinterpret_cast<void*>(&OnResetCall2),
+                g_resetCall2,
+                a_reason)) {
+            std::array<HookSite*, 1> sites{ &g_resetCall1 };
+            RollbackSites(sites, a_reason);
+            return false;
+        }
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.normalCommitCallRva,
+                a_profile.normalCommitRva,
+                reinterpret_cast<void*>(&OnResetCommitNormal),
+                g_commitNormal,
+                a_reason)) {
+            std::array<HookSite*, 2> sites{ &g_resetCall1, &g_resetCall2 };
+            RollbackSites(sites, a_reason);
+            return false;
+        }
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.featureCommitCallRva,
+                a_profile.featureCommitRva,
+                reinterpret_cast<void*>(&OnResetCommitFeature),
+                g_commitFeature,
+                a_reason)) {
+            std::array<HookSite*, 3> sites{ &g_resetCall1, &g_resetCall2, &g_commitNormal };
+            RollbackSites(sites, a_reason);
+            return false;
+        }
+        if (!InstallCallHook(
+                a_moduleBase,
+                a_profile.headBatchCallRva,
+                a_profile.headBatchWrapperRva,
+                reinterpret_cast<void*>(&OnHeadBatch),
+                g_headBatch,
+                a_reason)) {
+            std::array<HookSite*, 4> sites{
+                &g_resetCall1,
+                &g_resetCall2,
+                &g_commitNormal,
+                &g_commitFeature
+            };
+            RollbackSites(sites, a_reason);
+            return false;
+        }
+        g_eventCapture.store(true, std::memory_order_release);
+        return true;
+    }
+
+    std::size_t CopyEvents(std::span<DiagnosticEvent> a_output) noexcept
+    {
+        const auto sequence = g_eventSequence.load(std::memory_order_acquire);
+        const auto count = std::min<std::uint64_t>(sequence, kEventCapacity);
+        const auto first = sequence - count;
+        const auto copied = std::min<std::size_t>(a_output.size(), static_cast<std::size_t>(count));
+        for (std::size_t index = 0; index < copied; ++index) {
+            a_output[index] = g_events[(first + index) % kEventCapacity];
+        }
+        return copied;
     }
 
     void LogDispatchSummary(std::string_view a_context)

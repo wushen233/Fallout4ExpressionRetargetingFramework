@@ -32,7 +32,7 @@ namespace
 
         if (profile.kind == ferf::runtime::Kind::Unsupported) {
             REX::WARN(
-                "[FERF] fail-closed: runtime {} is outside the FERF-01 OG 1.10.163 / AE 1.11.240 profiles; "
+                "[FERF] fail-closed: runtime {} is outside the supported OG 1.10.163 / AE 1.11.240 profiles; "
                 "no hooks or engine calls are installed.",
                 runtime.string());
             return true;
@@ -58,6 +58,15 @@ namespace
             }
         } else {
             REX::INFO("[FERF] dispatcher diagnostics disabled by default");
+        }
+        if (config.enableResetObserver) {
+            if (ferf::diagnostics::InstallResetObserver(profile, base, reason)) {
+                REX::INFO("[FERF] read-only reset observer installed");
+            } else {
+                REX::ERROR("[FERF] reset observer installation failed: {}", reason);
+            }
+        } else {
+            REX::INFO("[FERF] reset observer disabled by default");
         }
 
         ferf::diagnostics::RegisterMessageListener();
