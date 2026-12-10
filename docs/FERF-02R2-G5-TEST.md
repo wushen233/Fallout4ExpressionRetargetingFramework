@@ -7,8 +7,8 @@ G5-L0 is accepted from the owner's 0.2.1 log. G5-L1/L2 are implemented but
 thread quiescence window and the real installer need runtime evidence.
 
 The review package is `build/FERF-0.2.2-OG-Review-Candidate.zip` with DLL
-SHA-256 `97f70ee8e77548f330177fe5f1405cf24edc2879002caae463571e483474fdd7`.
-Package SHA-256 `c57f7005c1aaeb03ba496c66270444665d86ec55a5eab25ab1577202998ba16d`.
+SHA-256 `3b9de2f302b593bdb2cd0f0359f9c0d507a3b515f3cca70e55eb6aa335b885b6`.
+Package SHA-256 `93b69b73c246184316e4bed94231e8dedb1e8c1bec2bd01bb34d77238f43a1a7`.
 
 ## Stage A: load check
 

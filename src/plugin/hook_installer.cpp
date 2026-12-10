@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <tlhelp32.h>
 
 namespace ferf::hook
@@ -13,12 +14,12 @@ namespace ferf::hook
         constexpr std::size_t kHookSize = 5;
         constexpr std::size_t kTrampolineSize = 14;
 
-        [[nodiscard]] std::vector<DWORD> ProcessThreadIds()
+        [[nodiscard]] std::optional<std::vector<DWORD>> ProcessThreadIds()
         {
             std::vector<DWORD> result;
             const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if (snapshot == INVALID_HANDLE_VALUE) {
-                return result;
+                return std::nullopt;
             }
             THREADENTRY32 entry{};
             entry.dwSize = sizeof(entry);
@@ -151,7 +152,7 @@ namespace ferf::hook
 
     Transaction::~Transaction()
     {
-        if (!_installed) {
+        if (!_installed && PatchedCount() == 0) {
             FreeTrampolines();
         }
     }
@@ -179,7 +180,12 @@ namespace ferf::hook
         std::vector<DWORD> known;
         for (int pass = 0; pass < 6; ++pass) {
             bool added = false;
-            for (const auto id : ProcessThreadIds()) {
+            const auto ids = ProcessThreadIds();
+            if (!ids) {
+                a_reason = "thread snapshot failed";
+                return false;
+            }
+            for (const auto id : *ids) {
                 if (std::find(known.begin(), known.end(), id) != known.end()) {
                     continue;
                 }
@@ -188,6 +194,10 @@ namespace ferf::hook
                     FALSE,
                     id);
                 if (!handle) {
+                    if (GetLastError() != ERROR_INVALID_PARAMETER) {
+                        a_reason = "OpenThread failed";
+                        return false;
+                    }
                     continue;
                 }
                 if (SuspendThread(handle) == static_cast<DWORD>(-1)) {
