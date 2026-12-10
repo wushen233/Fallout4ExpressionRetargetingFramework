@@ -26,12 +26,14 @@ namespace
 bool TestDiagnosticRing();
 bool TestObserverAbi();
 bool TestTraceAndPatch();
+bool TestWin32HookInstaller();
 
 int main()
 {
     FERF_CHECK(TestDiagnosticRing());
     FERF_CHECK(TestObserverAbi());
     FERF_CHECK(TestTraceAndPatch());
+    FERF_CHECK(TestWin32HookInstaller());
     FERF_CHECK(ferf::kPluginName == "FERF");
     FERF_CHECK(ferf::kStage == "FERF-02");
     FERF_CHECK(ferf::PackRuntimeVersion(1, 10, 163) == 0x010A0A30);

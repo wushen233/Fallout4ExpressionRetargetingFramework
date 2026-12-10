@@ -53,6 +53,10 @@ success.
 - `docs/FERF-ROADMAP.md` — FERF-01 through FERF-08
 - `docs/FERF-01-ACCEPTANCE.md` — criterion-by-criterion status
 - `docs/FERF-02-ACCEPTANCE.md` — WIP gate status
+- `docs/FERF-02R2-HOOK-INSTALLATION.md` — Win32 transaction installer
+- `docs/FERF-02R2-RUNTIME-OBSERVER.md` — observer ABI and capture controls
+- `docs/FERF-02R2-TRACE-PROTOCOL.md` — CSV and analyzer contract
+- `docs/FERF-02R2-G5-TEST.md` — isolated G5 test procedure
 - `docs/research/` — independent binary, pipeline, ABI, and reference audits
 
 ## Layout

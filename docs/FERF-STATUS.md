@@ -4,9 +4,9 @@
 
 FERF-02 — Native reset contract and record-batch injection validation.
 
-FERF-02R1 supersedes the experimental 0.2.0 observer build. The 0.2.1
-candidate supports the isolated loader check only. See
-[G5 preparation](FERF-02R1-G5.md) for the current HOLD gate.
+FERF-02R2 adds the 0.2.2 observer-capable candidate. G5-L0 loader acceptance
+passed on OG. G5-L1/L2 remain NOT RUN pending a live installation-window test.
+See [G5 test](FERF-02R2-G5-TEST.md) for the current HOLD gate.
 
 ## Repository
 
@@ -53,7 +53,9 @@ with `git rev-parse HEAD` on the branch.
 - Zero native records skip the inner Geometry Evaluator.
 - Auxiliary selection for resolved channels preserved in the tested case.
 - Resource-local `MorphCatalog` and `BatchPlanner` implemented.
-- Default-off reset/commit/batch observers added to the diagnostic plugin.
+- Default-off reset/commit/batch observers, Win32 CALL transaction installer,
+  bounded trace ring, CSV export, and Python trace analyzer added.
+- OG loader load-only check passed on 0.2.1.
 
 ## Current research focus
 
@@ -68,7 +70,7 @@ with `git rev-parse HEAD` on the branch.
    resource ownership, and generation identity remain unproven.
 2. No local Address Library database was available; assembly-level RVAs are
    verified, Address Library IDs are UNKNOWN.
-3. Runtime validation of the diagnostic plugin has not been performed.
+3. G5-L1/L2 runtime validation of the observer hooks has not been performed.
 4. The installed AE image is `fdcef37…`; the FERF-01 local copy is
    `061c1ab3…`. Both are 1.11.240 and pass the same offline cases.
 
@@ -89,6 +91,8 @@ with `git rev-parse HEAD` on the branch.
 - No-reset sequence accumulates; reset after accumulation restores the base.
 - Early-return reset leaves the dynamic buffer unchanged.
 - Native ApplyMorphs with zero resolved records skips the inner evaluator.
+- The synthetic Win32 installer test covers success, target conflict, page
+  protection restoration, and restore.
 
 ## Unverified assumptions
 

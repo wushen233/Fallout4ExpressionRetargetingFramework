@@ -8,7 +8,8 @@
 | G2 | Dual-runtime real machine-code Reset + Evaluator offline closure | **PASS** | `FERF-02-DUAL-RUNTIME-ORACLE.md`; 72/72 cases, 318/318 checks |
 | G3 | Zero native records and Auxiliary contract | **PASS (offline static+execution)** | zero-record skip, auxiliary alignment hazard reproduced, no evaluator for zero records |
 | G4 | Resource ownership, Geometry Identity, Update Scope | **PARTIAL** | resource-local catalog/planner implemented; live identity/lifetime UNKNOWN |
-| G5 | Read-only diagnostic runtime verification | **NOT RUN** | extended diagnostic built; no game launch |
+| G5-L0 | Loader initialization on OG | **PASS** | owner-provided 0.2.1 log; runtime exact and observers disabled |
+| G5-L1/L2 | Runtime observer and trace verification | **NOT RUN** | 0.2.2 synthesis passes; live installation window unproven |
 | G6 | First custom Morph proxy POC | **NOT RUN** | blocked by G4/G5; no write-capable production hook |
 
 ## Implemented
@@ -20,7 +21,7 @@
 - `BatchPlanner` supports Additive and ReplaceMapped modes, preserves native
   contributions, and merges duplicate record addresses before writing.
 - Read-only diagnostic now supports default-off reset/commit/batch observers,
-  bounded event ring, geometry fingerprints, and no per-call synchronous logs.
+  bounded event ring, CSV export, and no per-call synchronous logs.
 - Plugin metadata remains dual-runtime and declares no Address Library use.
 
 ## Not implemented / not claimed

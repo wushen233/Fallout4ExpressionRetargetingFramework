@@ -51,9 +51,20 @@ namespace
 
         const auto config = ferf::diagnostics::LoadConfig();
         if (config.enableDispatcherHook || config.enableResetObserver) {
-            REX::WARN("[FERF] observer installation held: executable patch quiescence is unverified");
+            if (ferf::diagnostics::InstallObservers(profile, base, config, reason)) {
+                REX::INFO("[FERF] runtime observer hooks installed");
+            } else {
+                REX::ERROR("[FERF] runtime observer installation failed: {}", reason);
+            }
         } else {
             REX::INFO("[FERF] observer hooks disabled");
+        }
+        if (config.enableCapture) {
+            ferf::diagnostics::RegisterMessageListener(config);
+            REX::INFO("[FERF] runtime capture configured");
+        }
+        if (config.enableCapture && !config.enableDispatcherHook && !config.enableResetObserver) {
+            REX::WARN("[FERF] capture enabled without observer hooks");
         }
         return true;
     }

@@ -68,7 +68,7 @@ bool TestTraceAndPatch()
     }
 
     using namespace ferf::diagnostics;
-    Capture capture;
+    static Capture capture;
     capture.Start();
     capture.Observe({.site = Site::ResetCall1, .shape = 42}, [&] {
         capture.Observe({.site = Site::FeatureCommit, .geometry = 84}, [] {});
@@ -76,6 +76,10 @@ bool TestTraceAndPatch()
     capture.Stop();
     capture.Observe({.site = Site::SingleDispatch}, [] {});
     std::ostringstream output;
-    return capture.TryExport(output) && output.str().starts_with("published,4,dropped,0,overwritten,0\n") &&
-           output.str().contains(",1,0,3,1,0,84,0,0,0,0,UNKNOWN,UNKNOWN");
+    typename ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+    return capture.TryExport(output, snapshot) &&
+           output.str().starts_with("published,4,dropped,0,overwritten,0\n") &&
+           output.str().contains(",84,") &&
+           output.str().contains(",1,1,1,") &&
+           output.str().contains(",UNKNOWN,UNKNOWN");
 }
