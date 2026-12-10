@@ -95,8 +95,9 @@ Stubbed dependencies:
 - thread-id and switch-to-thread runtime slots;
 - temporary-holder destruction;
 - `memset` (implemented as a byte-fill primitive);
-- OG feature-commit 4-byte auxiliary copy slot (runtime-patched `memcpy_s` in
-  the static image; a 4-byte copy primitive was supplied);
+- OG feature-commit 4-byte auxiliary copy slot (the static image's call target
+  is a `memcpy_s` name record rather than a directly executable address; a
+  4-byte copy primitive was supplied);
 - synthetic geometry vtable slot `+0x58`, which returns the fixture geometry.
 
 The reset commit, DIFF/STAT arithmetic, and position vertex copy being proven
@@ -125,6 +126,10 @@ The extra-data name and map are synthetic objects shaped so the real lookup
 code runs: the global fixed-name handle points to a synthetic string chain, and
 the map contains one matching entry whose `+0x18` field is the base pointer.
 The real fixed-name string and real resource ownership are not established.
+
+Every emulator call is bounded to 20,000,000 instructions and 10 seconds. A
+budget hit, unmapped access, or guard change fails the case; no case was skipped
+for a budget or guard failure.
 
 ## Case matrix
 
@@ -298,8 +303,8 @@ generation and addresses but matches numerically on the fixtures.
 - **UNKNOWN:** the real fixed extra-data name, real map contents, and real
   resource owner. The lookup code is real; the objects are synthetic.
 - **CAVEAT:** the OG feature-commit auxiliary copy uses a 4-byte primitive for a
-  runtime-patched `memcpy_s` slot. Position copying remains real; AE uses an
-  inline copy.
+  static `memcpy_s`-name slot. Position copying remains real; AE uses an inline
+  copy.
 - **UNKNOWN:** whether all resolved/unresolved auxiliary combinations encountered
   in a live resource match the tested mixed case.
 - **NOT CLAIMED:** any hook installation, in-game visual result, save lifetime,
