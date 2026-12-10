@@ -45,7 +45,7 @@ with `git rev-parse HEAD` on the branch.
 - LMML is body-only and explicitly refuses `BSDynamicTriShape`; it does not
   prove a head morph path.
 - FERF-02 reset chain verified on OG, installed AE, and AE local copy.
-- Reset/commit/evaluator oracle: 27/27 cases pass across three images.
+- Reset/commit/evaluator oracle: 72/72 cases and 318/318 checks pass across three images.
 - Zero native records skip the inner Geometry Evaluator.
 - Auxiliary selection for resolved channels preserved in the tested case.
 - Resource-local `MorphCatalog` and `BatchPlanner` implemented.

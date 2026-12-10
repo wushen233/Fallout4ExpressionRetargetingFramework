@@ -218,3 +218,14 @@ def test_reset_contract_matches_actual_binaries() -> None:
         assert read_rva(
             pe, int(runtime["head_batch_wrapper"], 16), 16
         ).hex() == runtime["head_batch_wrapper_prologue"]
+
+
+def test_ferf02_oracle_summary_accounts_for_all_images() -> None:
+    summary = json.loads(
+        (ROOT / "assets/data/ferf02_oracle_summary.json").read_text(encoding="utf-8")
+    )
+    images = summary["images"]
+    assert len(images) == 3
+    assert sum(item["passed"] for item in images.values()) == 72
+    assert sum(item["checksPassed"] for item in images.values()) == 318
+    assert all(item["failed"] == 0 for item in images.values())

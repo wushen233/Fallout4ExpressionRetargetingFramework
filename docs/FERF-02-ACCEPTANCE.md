@@ -5,8 +5,8 @@
 | Gate | Requirement | Status | Evidence |
 |---|---|---|---|
 | G1 | Dual-runtime Reset static call chain independently verified | **PASS** | `FERF-02-RESET-CONTRACT.md`; OG + AE installed + AE local copy |
-| G2 | Dual-runtime real machine-code Reset + Evaluator offline closure | **PASS** | `FERF-02-DUAL-RUNTIME-ORACLE.md`; 27/27 cases |
-| G3 | Zero native records and Auxiliary contract | **PASS (offline static+execution)** | zero-record skip, aux `[aux0, aux2]`, no evaluator for zero records |
+| G2 | Dual-runtime real machine-code Reset + Evaluator offline closure | **PASS** | `FERF-02-DUAL-RUNTIME-ORACLE.md`; 72/72 cases, 318/318 checks |
+| G3 | Zero native records and Auxiliary contract | **PASS (offline static+execution)** | zero-record skip, auxiliary alignment hazard reproduced, no evaluator for zero records |
 | G4 | Resource ownership, Geometry Identity, Update Scope | **PARTIAL** | resource-local catalog/planner implemented; live identity/lifetime UNKNOWN |
 | G5 | Read-only diagnostic runtime verification | **NOT RUN** | extended diagnostic built; no game launch |
 | G6 | First custom Morph proxy POC | **NOT RUN** | blocked by G4/G5; no write-capable production hook |
