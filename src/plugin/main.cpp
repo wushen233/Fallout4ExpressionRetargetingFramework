@@ -49,7 +49,24 @@ namespace
         }
         REX::INFO("[FERF] runtime image fingerprints verified for {}", profile.name);
 
-        const auto config = ferf::diagnostics::LoadConfig();
+        const auto config = ferf::diagnostics::LoadConfig(true);
+        if (config.qualifyResource && runtime == F4SE::RUNTIME_1_10_163) {
+            const auto configReady = config.enableDispatcherHook && config.enableResetObserver &&
+                config.enableCapture && config.valid;
+            if (!configReady) {
+                REX::ERROR("[FERF] qualification configuration missing or invalid: {}{}{}{}",
+                    config.enableDispatcherHook ? "" : "EnableDispatcherHook=1 ",
+                    config.enableResetObserver ? "" : "EnableResetObserver=1 ",
+                    config.enableCapture ? "" : "EnableCapture=1 ",
+                    config.valid ? "" : "valid CaptureGeometry");
+            }
+            const auto qualification = ferf::runtime::VerifyQualificationSites(base);
+            if (!configReady || qualification.failed != 0) {
+                REX::ERROR("[FERF] qualification refused configurationReady={} fingerprintFailures={}",
+                    configReady, qualification.failed);
+                return true;
+            }
+        }
         if (config.enableDispatcherHook || config.enableResetObserver) {
             if (!config.valid || (config.captureWeights && (!config.enableDispatcherHook || !config.enableCapture))) {
                 REX::ERROR("[FERF] invalid capture configuration");
@@ -61,11 +78,6 @@ namespace
             }
             if (config.captureWeights && !ferf::runtime::VerifyWeightCallers(base)) {
                 REX::ERROR("[FERF] native snapshot caller fingerprints differ");
-                return true;
-            }
-            if (config.qualifyResource && (!config.enableDispatcherHook || !config.enableResetObserver ||
-                !config.enableCapture || !ferf::runtime::VerifyQualificationSites(base))) {
-                REX::ERROR("[FERF] resource qualification prerequisites differ");
                 return true;
             }
             if (!ferf::diagnostics::InstallObservers(profile, base, config, reason)) {

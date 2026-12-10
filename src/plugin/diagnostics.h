@@ -21,7 +21,7 @@ namespace ferf::diagnostics
         bool valid = true;
     };
 
-    [[nodiscard]] Config LoadConfig();
+    [[nodiscard]] Config LoadConfig(bool logSource = false);
     [[nodiscard]] bool InstallObservers(
         const runtime::Profile& a_profile,
         std::uintptr_t a_moduleBase,

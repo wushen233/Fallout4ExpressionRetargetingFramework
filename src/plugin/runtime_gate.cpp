@@ -212,30 +212,124 @@ namespace ferf::runtime
             matches(0x685E30, singleSetup) && matches(0x685E8B, singleArgs);
     }
 
-    bool VerifyQualificationSites(std::uintptr_t moduleBase) noexcept
+    QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase)
     {
-        struct Fingerprint { std::uintptr_t rva; std::size_t extent; std::uint64_t expected; };
-        constexpr Fingerprint regions[]{
-            {0x1BC3650, 0x1B7, 0xFD480E3698EF9824ull},
-            {0x1BC40C0, 0x2F9, 0x2DB3E70B582F8B40ull},
-            {0x683C90, 0x170, 0x56E106C9130835A7ull},
-            {0x682290, 0x38, 0x483026B38F329DCFull}
+        struct Fingerprint
+        {
+            std::string_view name;
+            std::uintptr_t rva;
+            std::size_t extent;
+            std::uint64_t expected;
         };
+        constexpr Fingerprint regions[]{
+            {"FeatureCommit", 0x1BC3650, 0x1B7, 0xFD480E3698EF9824ull},
+            {"PackedPositionWriter", 0x1BC40C0, 0x2F9, 0x2DB3E70B582F8B40ull},
+            {"ApplyMorphs", 0x683C90, 0x170, 0x56E106C9130835A7ull},
+            {"GeometryEvaluator", 0x682290, 0x38, 0x483026B38F329DCFull}
+        };
+        const auto fnv = [](std::span<const unsigned char> bytes) {
+            auto hash = std::uint64_t{0xCBF29CE484222325ull};
+            for (const auto byte : bytes) {
+                hash = (hash ^ byte) * 0x100000001B3ull;
+            }
+            return hash;
+        };
+
+        // The mapped executable is a diagnostic reference only. Its region
+        // must match the existing audited fingerprint before any byte comparison.
+        std::array<wchar_t, 32768> path{};
+        const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        const auto file = length && length < path.size() ?
+            CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
+        const auto section = file != INVALID_HANDLE_VALUE ?
+            CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr) : nullptr;
+        const auto* disk = section ? MapViewOfFile(section, FILE_MAP_READ, 0, 0, 0) : nullptr;
+        if (section) {
+            CloseHandle(section);
+        }
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+        struct Mapping
+        {
+            const void* view;
+            ~Mapping() { if (view) UnmapViewOfFile(view); }
+        } mapping{disk};
+        REX::INFO("[FERF] qualification executablePath={} diskReferenceMapped={}",
+            length && length < path.size() ? std::filesystem::path(path.data()).string() : "UNKNOWN",
+            disk != nullptr);
+
+        QualificationResult result;
         for (const auto& region : regions) {
             const auto address = moduleBase + region.rva;
-            if (!IsReadable(address, region.extent)) {
-                return false;
+            MEMORY_BASIC_INFORMATION page{};
+            const auto queried = VirtualQuery(reinterpret_cast<const void*>(address), &page, sizeof(page)) != 0;
+            std::array<unsigned char, 0x2F9> liveBytes{};
+            const auto live = std::span(liveBytes).first(region.extent);
+            SIZE_T read = 0;
+            const auto readable = queried && IsReadable(address, region.extent) &&
+                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
+                    live.data(), live.size(), &read) && read == live.size();
+            const auto actual = readable ? fnv(live) : 0;
+            const auto passed = readable && actual == region.expected;
+            result.failed += !passed;
+            REX::INFO("[FERF] QualificationRegion={} RVA=0x{:X} Size=0x{:X} ExpectedFNV={:016X} "
+                "ActualFNV={} Readable={} VirtualQuery={} State=0x{:X} Protect=0x{:X} Result={}",
+                region.name, region.rva, region.extent, region.expected,
+                readable ? std::format("{:016X}", actual) : "UNAVAILABLE",
+                readable, queried, page.State, page.Protect, passed ? "PASS" : "FAIL");
+
+            if (passed || !readable || !disk) {
+                continue;
             }
-            auto hash = std::uint64_t{0xCBF29CE484222325ull};
-            const auto* bytes = reinterpret_cast<const unsigned char*>(address);
-            for (std::size_t index = 0; index < region.extent; ++index) {
-                hash = (hash ^ bytes[index]) * 0x100000001B3ull;
+            std::array<unsigned char, 0x2F9> expectedBytes{};
+            const auto expected = std::span(expectedBytes).first(region.extent);
+            const auto diskAddress = reinterpret_cast<std::uintptr_t>(disk) + region.rva;
+            MEMORY_BASIC_INFORMATION diskPage{};
+            if (!VirtualQuery(reinterpret_cast<const void*>(diskAddress), &diskPage, sizeof(diskPage)) ||
+                diskPage.AllocationBase != disk ||
+                !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(diskAddress),
+                    expected.data(), expected.size(), &read) || read != expected.size()) {
+                REX::WARN("[FERF] {} difference unavailable: disk region unreadable", region.name);
+                continue;
             }
-            if (hash != region.expected) {
-                return false;
+            const auto diskHash = fnv(expected);
+            if (diskHash != region.expected) {
+                REX::WARN("[FERF] {} difference unavailable: disk FNV={:016X} differs from audited reference",
+                    region.name, diskHash);
+                continue;
+            }
+
+            const auto first = std::mismatch(live.begin(), live.end(), expected.begin()).first;
+            const auto offset = static_cast<std::size_t>(first - live.begin());
+            const auto start = offset < 4 ? 0 : offset - 4;
+            const auto end = std::min(region.extent, start + 12);
+            std::string before, after;
+            for (auto index = start; index < end; ++index) {
+                before += std::format("{:02X} ", expected[index]);
+                after += std::format("{:02X} ", live[index]);
+            }
+            REX::WARN("[FERF] {} FirstDifferentRVA=0x{:X} ContextRVA=0x{:X} ExpectedBytes=[{}] ActualBytes=[{}]",
+                region.name, region.rva + offset, region.rva + start, before, after);
+            for (auto index = start; index <= offset && index < live.size(); ++index) {
+                const auto opcode = live[index];
+                const bool relative = (opcode == 0xE8 || opcode == 0xE9) &&
+                    live.size() - index >= 5 && offset - index < 5;
+                const bool indirect = opcode == 0xFF && live.size() - index >= 6 &&
+                    live[index + 1] == 0x25 && offset - index < 6;
+                if (!relative && !indirect) {
+                    continue;
+                }
+                std::int32_t displacement = 0;
+                std::memcpy(&displacement, live.data() + index + (relative ? 1 : 2), sizeof(displacement));
+                const auto target = address + index + (relative ? 5 : 6) + static_cast<std::intptr_t>(displacement);
+                REX::WARN("[FERF] {} branch candidate RVA=0x{:X} opcode={} {}=0x{:X}; instruction boundary and owner unverified",
+                    region.name, region.rva + index, indirect ? "FF25" : opcode == 0xE8 ? "E8" : "E9",
+                    indirect ? "indirectionSlot" : "target", target);
             }
         }
-        return true;
+        return result;
     }
 
     bool VerifyImage(

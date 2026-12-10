@@ -44,7 +44,12 @@ namespace ferf::runtime
 
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;
     [[nodiscard]] bool VerifyWeightCallers(std::uintptr_t moduleBase) noexcept;
-    [[nodiscard]] bool VerifyQualificationSites(std::uintptr_t moduleBase) noexcept;
+    struct QualificationResult
+    {
+        unsigned failed = 0;
+    };
+
+    [[nodiscard]] QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase);
     [[nodiscard]] bool VerifyImage(
         const Profile& a_profile,
         std::uintptr_t a_moduleBase,

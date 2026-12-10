@@ -68,12 +68,35 @@ namespace ferf::diagnostics
         }
     }
 
-    Config LoadConfig()
+    Config LoadConfig(bool logSource)
     {
         std::error_code error;
         const auto path = std::filesystem::absolute(L"Data/F4SE/Plugins/FERF/FERF.ini", error);
         if (error) {
+            if (logSource) {
+                REX::ERROR("[FERF] cannot resolve FERF.ini absolute path: {}", error.message());
+            }
             return {};
+        }
+        if (logSource) {
+            const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, nullptr);
+            const auto openError = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+            REX::INFO("[FERF] INI requestedPath={}", path.string());
+            if (file == INVALID_HANDLE_VALUE) {
+                REX::WARN("[FERF] INI file open failed win32={}", openError);
+            } else {
+                std::array<wchar_t, 32768> resolved{};
+                const auto length = GetFinalPathNameByHandleW(file, resolved.data(),
+                    static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (length && length < resolved.size()) {
+                    REX::INFO("[FERF] INI openedPath={}", std::filesystem::path(resolved.data()).string());
+                } else {
+                    REX::WARN("[FERF] INI backing path unavailable win32={}", GetLastError());
+                }
+                CloseHandle(file);
+            }
         }
         wchar_t geometry[32]{};
         const auto length = GetPrivateProfileStringW(L"Diagnostics", L"CaptureGeometry", L"0",
@@ -83,7 +106,7 @@ namespace ferf::diagnostics
         const auto token = std::wcstoull(geometry, &end, 0);
         const bool valid = length < std::size(geometry) - 1 && geometry[0] != L'-' &&
             end != geometry && *end == L'\0' && errno == 0;
-        return {
+        const Config config{
             GetPrivateProfileIntW(L"Diagnostics", L"EnableDispatcherHook", 0, path.c_str()) == 1,
             GetPrivateProfileIntW(L"Diagnostics", L"EnableResetObserver", 0, path.c_str()) == 1,
             GetPrivateProfileIntW(L"Diagnostics", L"EnableCapture", 0, path.c_str()) == 1,
@@ -95,6 +118,15 @@ namespace ferf::diagnostics
             GetPrivateProfileIntW(L"Diagnostics", L"QualifyResource", 0, path.c_str()) == 1,
             valid
         };
+        if (logSource) {
+            REX::INFO("[FERF] INI effective EnableDispatcherHook={} EnableResetObserver={} "
+                "EnableCapture={} CaptureWeights={} QualifyResource={} CaptureDurationMs={} "
+                "CaptureGeometry=0x{:X} CaptureGeometryValid={} CaptureOnSave={} CaptureOnLoad={}",
+                config.enableDispatcherHook, config.enableResetObserver, config.enableCapture,
+                config.captureWeights, config.qualifyResource, config.captureDurationMs,
+                config.captureGeometry, config.valid, config.captureOnSave, config.captureOnLoad);
+        }
+        return config;
     }
 
     bool InstallObservers(
