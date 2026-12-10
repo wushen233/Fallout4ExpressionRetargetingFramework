@@ -1,4 +1,5 @@
 #include "ferf/channel_catalog.h"
+#include "ferf/morph_binding.h"
 #include "ferf/retarget.h"
 #include "ferf/version.h"
 
@@ -25,7 +26,7 @@ namespace
 int main()
 {
     FERF_CHECK(ferf::kPluginName == "FERF");
-    FERF_CHECK(ferf::kStage == "FERF-01");
+    FERF_CHECK(ferf::kStage == "FERF-02");
     FERF_CHECK(ferf::PackRuntimeVersion(1, 10, 163) == 0x010A0A30);
     FERF_CHECK(ferf::PackRuntimeVersion(1, 11, 240) == 0x010B0F00);
     FERF_CHECK(ferf::kOgRuntimeVersion == 0x010A0A30);
@@ -117,6 +118,101 @@ int main()
         .clampMin = 1.0F,
         .clampMax = 0.0F,
     }));
+
+    ferf::MorphCatalog morphCatalog;
+    FERF_CHECK(morphCatalog.Add(ferf::MorphRecordView{
+        .name = "FERF_Test_Mouth_Open",
+        .layout = ferf::RecordLayout::Primary,
+        .type = ferf::RecordType::Diff,
+        .ordinal = 300,
+        .packedVertexCount = 8,
+        .modelVertexCount = 10,
+        .recordAddress = 0x70001000,
+        .hasData = true,
+    }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add(ferf::MorphRecordView{
+        .name = "JournalHigh",
+        .layout = ferf::RecordLayout::Primary,
+        .type = ferf::RecordType::Diff,
+        .ordinal = 271,
+        .packedVertexCount = 4,
+        .modelVertexCount = 12,
+        .recordAddress = 0x70002000,
+        .hasData = true,
+    }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.Add(ferf::MorphRecordView{
+        .name = "JournalHigh",
+        .recordAddress = 0x70002038,
+        .hasData = true,
+    }) == ferf::BindingError::DuplicateName);
+    FERF_CHECK(morphCatalog.Add(ferf::MorphRecordView{
+        .name = "SecondaryStat",
+        .layout = ferf::RecordLayout::Secondary,
+        .type = ferf::RecordType::Stat,
+        .recordAddress = 0x70003000,
+        .hasData = true,
+    }) == ferf::BindingError::UnsupportedRecordType);
+    FERF_CHECK(morphCatalog.Bind(
+        ferf::ResourceKey{ 0x100, 0x200, 7 },
+        ferf::GeometryDomain{ 12, 0xABC }) == ferf::BindingError::None);
+    FERF_CHECK(morphCatalog.IsBound());
+    FERF_CHECK(morphCatalog.Find("FERF_Test_Mouth_Open") != nullptr);
+    FERF_CHECK(morphCatalog.Find("FERF_Test_Mouth_Open")->ordinal == 300);
+
+    std::array<ferf::NativeContribution, 2> nativeContributions{ {
+        { 0x70004000, 0.5F, 2 },
+        { 0x70005000, 0.25F, 17 },
+    } };
+    std::array<ferf::Contribution, 2> proxyContributions{ {
+        { "FERF_Test_Mouth_Open", 0.75F },
+        { "JournalHigh", 0.5F },
+    } };
+    std::array<ferf::PlannedRecord, 8> planOutput{};
+
+    ferf::BatchPlanner planner;
+    auto planError = planner.Build(
+        morphCatalog,
+        ferf::PlanMode::Additive,
+        {},
+        nativeContributions,
+        proxyContributions,
+        planOutput);
+    FERF_CHECK(planError == ferf::PlanError::None);
+    FERF_CHECK(planner.LastPlan().size() == 4);
+
+    std::array<bool, ferf::kNativeChannelCount> replaced{};
+    replaced[2] = true;
+    planError = planner.Build(
+        morphCatalog,
+        ferf::PlanMode::ReplaceMapped,
+        replaced,
+        nativeContributions,
+        proxyContributions,
+        planOutput);
+    FERF_CHECK(planError == ferf::PlanError::None);
+    FERF_CHECK(planner.LastPlan().size() == 3);
+    FERF_CHECK(planner.LastPlan()[0].recordAddress == 0x70005000);
+
+    proxyContributions[0] = ferf::Contribution{ "Missing", 0.5F };
+    planError = planner.Build(
+        morphCatalog,
+        ferf::PlanMode::Additive,
+        {},
+        nativeContributions,
+        proxyContributions,
+        planOutput);
+    FERF_CHECK(planError == ferf::PlanError::UnknownTarget);
+
+    std::array<ferf::PlannedRecord, 2> tooSmall{};
+    proxyContributions[0] = ferf::Contribution{ "FERF_Test_Mouth_Open", 0.5F };
+    planError = planner.Build(
+        morphCatalog,
+        ferf::PlanMode::Additive,
+        {},
+        nativeContributions,
+        proxyContributions,
+        tooSmall);
+    FERF_CHECK(planError == ferf::PlanError::CapacityExceeded);
 
     if (g_failures != 0) {
         std::fprintf(stderr, "%d test(s) failed\n", g_failures);
