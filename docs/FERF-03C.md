@@ -21,7 +21,7 @@ Shinano head asset:
 | Item | Value |
 | --- | --- |
 | Race | `ShinanoRace` |
-| HeadPart | `Shinano_Head`, plugin-local object `0x000009AA` |
+| HeadPart | `Shinano_Head`, ESL form `0xFE0579AA` (local object `0x000009AA`) |
 | Actor target | player FormID `0x14` for the first isolated save |
 | Mesh NIF | `Avatars/Shinano/Head.nif` |
 | NIF SHA-256 | `92a88b14fe9777313b58f1f0af7d2a464ec34975f6a990e033a7fa7443d17854` |
