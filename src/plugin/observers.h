@@ -19,5 +19,7 @@ namespace ferf::diagnostics
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile,
         bool a_includeDispatcher,
-        bool a_includeReset, bool qualification);
+        bool a_includeReset,
+        bool a_qualification,
+        bool a_executor);
 }

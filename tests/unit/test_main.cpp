@@ -30,6 +30,7 @@ bool TestWin32HookInstaller();
 
 bool ReplayShadowInputs();
 bool ExportTraceFixtures(const char* path);
+bool TestTriResourceAndExecutor();
 
 int main(int argc, char** argv)
 {
@@ -43,8 +44,9 @@ int main(int argc, char** argv)
     FERF_CHECK(TestObserverAbi());
     FERF_CHECK(TestTraceAndPatch());
     FERF_CHECK(TestWin32HookInstaller());
+    FERF_CHECK(TestTriResourceAndExecutor());
     FERF_CHECK(ferf::kPluginName == "FERF");
-    FERF_CHECK(ferf::kStage == "FERF-02");
+    FERF_CHECK(ferf::kStage == "FERF-03C");
     FERF_CHECK(ferf::PackRuntimeVersion(1, 10, 163) == 0x010A0A30);
     FERF_CHECK(ferf::PackRuntimeVersion(1, 11, 240) == 0x010B0F00);
     FERF_CHECK(ferf::kOgRuntimeVersion == 0x010A0A30);

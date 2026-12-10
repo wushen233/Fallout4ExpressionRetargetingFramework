@@ -5,8 +5,10 @@
 FERF-02 — Native reset contract and record-batch injection validation.
 
 FERF-03A live capture PASS on observed OG FeatureCommit updates.
-FERF-03B adds opt-in OG resource and packed basis qualification, with the
-native proxy execution gate still closed. See [FERF-03B](FERF-03B.md).
+FERF-03B read-only resource and basis qualification PASS on the tested OG
+CET route. FERF-03C adds the first disabled-by-default native retarget
+executor and a Shinano Race test asset. Its live shadow/write experiment
+is NOT RUN. See [FERF-03C](FERF-03C.md).
 
 ## Repository
 
@@ -19,7 +21,7 @@ native proxy execution gate still closed. See [FERF-03B](FERF-03B.md).
 - Stack: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/stack/4`
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
-The current handoff commit is the exact PR head for the 0.2.5 candidate.
+The current handoff commit is the exact PR head for the 0.3.0 development candidate.
 
 ## Completed
 

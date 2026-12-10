@@ -3,6 +3,7 @@
 
 #include "ferf/version.h"
 #include "observers.h"
+#include "retarget_executor.h"
 
 #include <memory>
 #include <cwchar>
@@ -150,7 +151,9 @@ namespace ferf::diagnostics
             a_moduleBase,
             a_profile,
             a_config.enableDispatcherHook,
-            a_config.enableResetObserver, a_config.qualifyResource);
+            a_config.enableResetObserver,
+            a_config.qualifyResource,
+            retarget::GetStatus().configured);
         auto transaction = std::make_unique<hook::Transaction>(sites);
         const auto status = transaction->Install(a_reason);
         switch (status) {
@@ -262,8 +265,9 @@ namespace ferf::diagnostics
                  << "  \"capacityOmittedEvents\": " << snapshot.capacityOmittedEvents << ",\n"
                  << "  \"full\": " << (snapshot.full ? "true" : "false") << ",\n"
                  << "  \"durationMs\": " << g_config.captureDurationMs << ",\n"
-                 << "  \"geometryFilter\": \"" << g_config.captureGeometry << "\"\n"
-                 << "}\n";
+                 << "  \"geometryFilter\": \"" << g_config.captureGeometry << "\",\n";
+        retarget::WriteManifest(manifest);
+        manifest << "}\n";
         manifest.close();
         if (!manifest) {
             return false;

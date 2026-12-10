@@ -1,0 +1,133 @@
+#include "ferf/retarget_state.h"
+#include "ferf/tri_resource.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace
+{
+    std::vector<std::uint8_t> BuildTri()
+    {
+        constexpr std::uint32_t vertices = 4;
+        constexpr std::uint32_t triangles = 4;
+        const std::string name = "JawOpen";
+        const auto record = [&] {
+            std::vector<std::uint8_t> bytes;
+            const auto append = [&](const void* data, std::size_t size) {
+                const auto* begin = static_cast<const std::uint8_t*>(data);
+                bytes.insert(bytes.end(), begin, begin + size);
+            };
+            const auto nameLength = static_cast<std::uint32_t>(name.size() + 1);
+            append(&nameLength, sizeof(nameLength));
+            append(name.c_str(), nameLength);
+            const float scale = 0.01F;
+            append(&scale, sizeof(scale));
+            const std::array<std::int16_t, 12> delta{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+            append(delta.data(), sizeof(delta));
+            return bytes;
+        }();
+        std::vector<std::uint8_t> bytes(0x40, 0);
+        std::memcpy(bytes.data(), "FRTRI003", 8);
+        const std::array<std::uint32_t, 10> header{
+            vertices, triangles, 0, 0, 0, vertices, 1, 1, 0, 0
+        };
+        std::memcpy(bytes.data() + 8, header.data(), header.size() * sizeof(std::uint32_t));
+        for (std::uint32_t vertex = 0; vertex < vertices; ++vertex) {
+            const std::array<float, 3> position{
+                static_cast<float>(vertex), static_cast<float>(vertex + 1), static_cast<float>(vertex + 2)
+            };
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(position.data());
+            bytes.insert(bytes.end(), raw, raw + sizeof(position));
+        }
+        for (std::uint32_t triangle = 0; triangle < triangles; ++triangle) {
+            const std::array<std::uint32_t, 3> index{ 0, 1, 2 };
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(index.data());
+            bytes.insert(bytes.end(), raw, raw + sizeof(index));
+        }
+        for (std::uint32_t vertex = 0; vertex < vertices; ++vertex) {
+            const std::array<float, 2> uv{ 0.0F, 0.0F };
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(uv.data());
+            bytes.insert(bytes.end(), raw, raw + sizeof(uv));
+        }
+        for (std::uint32_t triangle = 0; triangle < triangles; ++triangle) {
+            const std::array<std::uint32_t, 3> index{ 0, 1, 2 };
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(index.data());
+            bytes.insert(bytes.end(), raw, raw + sizeof(index));
+        }
+        bytes.insert(bytes.end(), record.begin(), record.end());
+        return bytes;
+    }
+}
+
+bool TestTriResourceAndExecutor()
+{
+    using namespace ferf;
+    const auto bytes = BuildTri();
+    TriResource resource;
+    std::string reason;
+    const bool parsed = ParseTriResource(bytes, resource, reason);
+    if (!parsed ||
+        resource.vertexCount != 4 || resource.triangleCount != 4 ||
+        resource.records.size() != 1 || resource.Find("JawOpen") == nullptr ||
+        resource.Find("FERF_Test_Mouth_Open") != nullptr ||
+        resource.records[0].delta.size() != 24) {
+        return false;
+    }
+
+    std::array<std::uintptr_t, kNativeChannelCount> native{};
+    std::array<float, kNativeChannelCount> weights{};
+    for (std::size_t index = 0; index < native.size(); ++index) {
+        native[index] = 0x1000 + index;
+        weights[index] = 0.25F;
+    }
+    RetargetPlan plan;
+    if (BuildAdditivePlan({}, {}, 0x9000, 0.5F, plan) != RetargetPlanError::None ||
+        plan.count != 1 || !plan.records[0].proxy ||
+        BuildAdditivePlan(std::span(native).first(54), std::span(weights).first(54),
+            0x9000, 0.5F, plan) != RetargetPlanError::None ||
+        plan.count != 55 || plan.records[54].recordAddress != 0x9000 ||
+        !plan.records[54].proxy) {
+        return false;
+    }
+    for (std::size_t index = 0; index < 54; ++index) {
+        if (plan.records[index].recordAddress != native[index] ||
+            plan.records[index].weight != weights[index] || plan.records[index].proxy) {
+            return false;
+        }
+    }
+    if (BuildAdditivePlan(std::span(native).first(1), std::span(weights).first(1),
+            0, 0.5F, plan) != RetargetPlanError::ProxyRecord ||
+        BuildAdditivePlan(std::span(native).first(1), std::span(weights).first(1),
+            0x9000, std::numeric_limits<float>::infinity(), plan) != RetargetPlanError::InvalidWeight) {
+        return false;
+    }
+
+    Graph graph;
+    if (!graph.AddMapping({.sourceChannel = 2, .targetMorph = "FERF_Test_Mouth_Open"})) {
+        return false;
+    }
+    std::array<float, kNativeChannelCount> source{};
+    std::array<bool, kNativeChannelCount> present{};
+    source[2] = 0.75F;
+    present[2] = true;
+    const auto positive = EvaluateSingleSource(graph, 2, source, present);
+    if (positive.state != ProxyInputState::Positive ||
+        std::fabs(positive.weight - 0.75F) > 1e-6F) {
+        return false;
+    }
+    present[2] = false;
+    if (EvaluateSingleSource(graph, 2, source, present).state != ProxyInputState::Omitted) {
+        return false;
+    }
+    present[2] = true;
+    source[2] = 0.0F;
+    if (EvaluateSingleSource(graph, 2, source, present).state != ProxyInputState::ExplicitZero) {
+        return false;
+    }
+    return true;
+}

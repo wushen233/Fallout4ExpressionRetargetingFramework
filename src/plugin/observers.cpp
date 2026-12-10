@@ -3,6 +3,7 @@
 #include "observers.h"
 #include "ferf/native_snapshot.h"
 #include "ferf/packed_basis.h"
+#include "retarget_executor.h"
 
 namespace ferf::diagnostics
 {
@@ -13,10 +14,12 @@ namespace ferf::diagnostics
 
         using EvaluatorFn = void (*)(std::uint32_t, const void*, const void*, const float*, void*);
         using BasisWriterFn = void* (*)(void*, std::size_t, const void*, std::size_t, std::size_t);
+        using DynamicCopyFn = void (*)(void*, void*, std::uint32_t, std::uint32_t);
         std::uintptr_t g_moduleBase = 0;
         runtime::EvaluatorBackend g_expectedBackend = runtime::EvaluatorBackend::UnknownModified;
         EvaluatorFn g_evaluator = nullptr;
         BasisWriterFn g_basisWriter = nullptr;
+        DynamicCopyFn g_dynamicCopy = nullptr;
 
         void OnEvaluator(std::uint32_t count, const void* records, const void* auxiliary,
                          const float* weights, void* geometry) noexcept
@@ -26,7 +29,12 @@ namespace ferf::diagnostics
                 .resourceArgument = reinterpret_cast<std::uintptr_t>(records),
                 .auxiliary = reinterpret_cast<std::uintptr_t>(auxiliary),
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry), .count = count };
-            g_capture.Observe(event, [&] { g_evaluator(count, records, auxiliary, weights, geometry); },
+            g_capture.Observe(event, [&] {
+                    if (!retarget::TryEvaluator(
+                            count, records, auxiliary, weights, geometry, g_evaluator)) {
+                        g_evaluator(count, records, auxiliary, weights, geometry);
+                    }
+                },
                 [&](TraceEvent& entry) {
                     const auto backend = runtime::IdentifyEvaluatorBackend(g_moduleBase);
                     if (backend != g_expectedBackend || backend == runtime::EvaluatorBackend::UnknownModified) {
@@ -82,7 +90,17 @@ namespace ferf::diagnostics
                     exit.geometry = actual;
                 }
             });
+            constexpr std::array<unsigned, 3> axis{ { 0, 1, 2 } };
+            retarget::OnBasisWriter(
+                axis[static_cast<std::size_t>(site) - static_cast<std::size_t>(Site::BasisX)],
+                destination, destinationStride, source, sourceStride, count);
             return result;
+        }
+
+        void OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept
+        {
+            retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride);
+            g_dynamicCopy(a_source, a_destination, a_count, a_stride);
         }
 
         void Snapshot(TraceEvent& event, const std::uint32_t* indices, const float* weights) noexcept
@@ -102,12 +120,14 @@ namespace ferf::diagnostics
         void* OnResolveHeadPart(void* shape) noexcept
         {
             void* result = nullptr;
+            retarget::BeginPart(shape);
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
                 .shape = reinterpret_cast<std::uintptr_t>(shape) };
             g_capture.Observe(event, [&] { result = g_resolveHeadPart(shape); },
                 [](TraceEvent&) {}, [&](TraceEvent& exit) {
                     exit.morphData = reinterpret_cast<std::uintptr_t>(result);
                 });
+            retarget::EndPart();
             return result;
         }
 
@@ -116,7 +136,11 @@ namespace ferf::diagnostics
         {
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
                 .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
-            g_capture.Observe(event, [&] { g_update(node, flag); });
+            g_capture.Observe(event, [&] {
+                retarget::BeginUpdate(node);
+                g_update(node, flag);
+                retarget::EndUpdate();
+            });
         }
         ResetHelperFn g_resetHelper = nullptr;
         NormalCommitFn g_normalCommit = nullptr;
@@ -132,6 +156,7 @@ namespace ferf::diagnostics
         {
             TraceEvent event{ .thread = GetCurrentThreadId(), .site = a_site, .shape = reinterpret_cast<std::uintptr_t>(a_shape) };
             g_capture.Observe(event, [&] {
+                retarget::OnReset(a_shape);
                 g_resetHelper(a_manager, a_shape);
             });
         }
@@ -152,7 +177,9 @@ namespace ferf::diagnostics
                 .geometry = reinterpret_cast<std::uintptr_t>(a_geometry),
                 .base = reinterpret_cast<std::uintptr_t>(a_base), .flag = a_flag };
             g_capture.Observe(event, [&] {
+                retarget::OnCommitBegin(a_geometry);
                 ForwardNormalCommit(g_normalCommit, a_geometry, a_base, a_flag);
+                retarget::OnCommitReturn(a_geometry);
             });
         }
 
@@ -167,8 +194,10 @@ namespace ferf::diagnostics
                 .base = reinterpret_cast<std::uintptr_t>(a_base),
                 .auxiliary = reinterpret_cast<std::uintptr_t>(a_auxiliary), .flag = a_flag };
             g_capture.Observe(event, [&] {
+                retarget::OnCommitBegin(a_geometry);
                 ForwardFeatureCommit(
                     g_featureCommit, a_geometry, a_base, a_auxiliary, a_flag);
+                retarget::OnCommitReturn(a_geometry);
             });
         }
 
@@ -193,7 +222,9 @@ namespace ferf::diagnostics
                 .morphData = reinterpret_cast<std::uintptr_t>(a_morphData),
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
             g_capture.Observe(event, [&] {
+                retarget::BeginDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
+                retarget::EndDispatch(g_evaluator);
             }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }
 
@@ -229,6 +260,7 @@ namespace ferf::diagnostics
         g_moduleBase = a_moduleBase;
         g_evaluator = reinterpret_cast<EvaluatorFn>(a_moduleBase + 0x682290);
         g_basisWriter = reinterpret_cast<BasisWriterFn>(a_moduleBase + 0x1BC40C0);
+        g_dynamicCopy = reinterpret_cast<DynamicCopyFn>(a_moduleBase + 0x1D27930);
         g_resolveHeadPart = reinterpret_cast<ResolveHeadPartFn>(a_moduleBase + a_profile.resolveHeadPartRva);
         g_update = reinterpret_cast<UpdateFn>(a_moduleBase + a_profile.updateRva);
         g_resetHelper = reinterpret_cast<ResetHelperFn>(
@@ -248,7 +280,7 @@ namespace ferf::diagnostics
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile,
         bool a_includeDispatcher,
-        bool a_includeReset, bool qualification)
+        bool a_includeReset, bool qualification, bool executor)
     {
         std::vector<hook::CallSiteSpec> sites;
         if (a_includeDispatcher) {
@@ -314,6 +346,10 @@ namespace ferf::diagnostics
                 reinterpret_cast<void*>(&OnBasisWriter<Site::BasisY>)});
             sites.push_back({a_moduleBase + 0x1BC374E, a_moduleBase + 0x1BC40C0,
                 reinterpret_cast<void*>(&OnBasisWriter<Site::BasisZ>)});
+        }
+        if (executor) {
+            sites.push_back({a_moduleBase + 0x682366, a_moduleBase + 0x1D27930,
+                reinterpret_cast<void*>(&OnDynamicCopy)});
         }
         return sites;
     }

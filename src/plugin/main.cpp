@@ -2,6 +2,7 @@
 
 #include "diagnostics.h"
 #include "observers.h"
+#include "retarget_executor.h"
 #include "ferf/version.h"
 #include "runtime_gate.h"
 
@@ -51,6 +52,29 @@ namespace
         REX::INFO("[FERF] runtime image fingerprints verified for {}", profile.name);
 
         const auto config = ferf::diagnostics::LoadConfig(true);
+        const auto retargetConfig = ferf::retarget::LoadConfig();
+        if (retargetConfig.enabled) {
+            if (!config.qualifyResource || !config.enableDispatcherHook ||
+                !config.enableResetObserver || !config.enableCapture ||
+                ferf::runtime::IdentifyEvaluatorBackend(base) == ferf::runtime::EvaluatorBackend::UnknownModified) {
+                REX::ERROR("[FERF] retarget executor requires qualified observer capture and a recognized evaluator backend");
+                return true;
+            }
+            if (!ferf::runtime::VerifyExecutorSites(base)) {
+                REX::ERROR("[FERF] retarget executor site fingerprints differ");
+                return true;
+            }
+            const auto status = ferf::retarget::Configure(
+                retargetConfig, base, ferf::runtime::IdentifyEvaluatorBackend(base));
+            REX::INFO("[FERF] retarget executor configured={} assetValid={} shadowReady={} "
+                "writeRequested={} writeEligible={} reason={}",
+                status.configured, status.assetValid, status.shadowReady,
+                retargetConfig.write, status.writeEligible, status.reason);
+            if (!status.configured || !status.shadowReady) {
+                REX::ERROR("[FERF] retarget executor refused");
+                return true;
+            }
+        }
         if (config.qualifyResource && runtime == F4SE::RUNTIME_1_10_163) {
             const auto configReady = config.enableDispatcherHook && config.enableResetObserver &&
                 config.enableCapture && config.valid;

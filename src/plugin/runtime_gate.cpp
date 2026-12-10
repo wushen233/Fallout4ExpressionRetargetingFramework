@@ -437,6 +437,41 @@ namespace ferf::runtime
         return result;
     }
 
+    bool VerifyExecutorSites(std::uintptr_t moduleBase) noexcept
+    {
+        struct Region
+        {
+            std::uintptr_t rva;
+            std::size_t extent;
+            std::uint64_t hash;
+        };
+        constexpr Region regions[]{
+            { 0x1BC3460, 0x24, 0x757E417A9B2CEA5Eull },
+            { 0x1BC3490, 0x27, 0x6DE5CF377030F7D9ull },
+            { 0x1D27930, 0x81, 0xB4DEA3E39E15F0F8ull }
+        };
+        for (const auto& region : regions) {
+            const auto address = moduleBase + region.rva;
+            if (!IsReadable(address, region.extent)) {
+                return false;
+            }
+            auto hash = std::uint64_t{ 0xCBF29CE484222325ull };
+            const auto* bytes = reinterpret_cast<const unsigned char*>(address);
+            for (std::size_t index = 0; index < region.extent; ++index) {
+                hash = (hash ^ bytes[index]) * 0x100000001B3ull;
+            }
+            if (hash != region.hash) {
+                return false;
+            }
+        }
+        std::string reason;
+        return VerifyCallSite(moduleBase, 0x683DFB, 0x682290, reason) &&
+            VerifyCallSite(moduleBase, 0x682366, 0x1D27930, reason) &&
+            VerifyCallSite(moduleBase, 0x1BC3708, 0x1BC40C0, reason) &&
+            VerifyCallSite(moduleBase, 0x1BC372B, 0x1BC40C0, reason) &&
+            VerifyCallSite(moduleBase, 0x1BC374E, 0x1BC40C0, reason);
+    }
+
     bool VerifyImage(
         const Profile& a_profile,
         std::uintptr_t a_moduleBase,
