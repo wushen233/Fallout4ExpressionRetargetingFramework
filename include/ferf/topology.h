@@ -15,6 +15,21 @@ namespace ferf
         Unreadable = 14, MetadataChanged = 15, Limit = 16
     };
 
+    struct CpuIndexWindow
+    {
+        TopologyStatus status = TopologyStatus::NotAttempted;
+        std::uintptr_t source = 0;
+        std::uint32_t bytes = 0;
+        std::uint32_t width = 0;
+    };
+
+    // Flags: invalidCPU=1, heapAllocated=2, pendingCopy=4, pendingRequests=8,
+    // audited OG layout=16, GPU buffer present=32.
+    [[nodiscard]] CpuIndexWindow SelectCpuIndexWindow(
+        std::uintptr_t data, std::uint32_t dataSize, std::uint32_t capacity,
+        std::uint32_t gpuOffset, std::uint32_t triangles, std::uint8_t flags,
+        std::size_t maxBytes) noexcept;
+
     struct TopologyResult
     {
         TopologyStatus status = TopologyStatus::NotAttempted;

@@ -19,6 +19,30 @@ namespace ferf
         }
     }
 
+    CpuIndexWindow SelectCpuIndexWindow(
+        std::uintptr_t data, std::uint32_t dataSize, std::uint32_t capacity,
+        std::uint32_t gpuOffset, std::uint32_t triangles, std::uint8_t flags,
+        std::size_t maxBytes) noexcept
+    {
+        const auto fail = [](TopologyStatus status) { return CpuIndexWindow{.status = status}; };
+        if (!data) { return fail(TopologyStatus::NoCpuData); }
+        if (flags & 1) { return fail(TopologyStatus::InvalidCpuData); }
+        if (flags & (4 | 8)) { return fail(TopologyStatus::PendingCopy); }
+        if (gpuOffset && (flags & (2 | 16 | 32)) != (2 | 16 | 32)) {
+            return fail(TopologyStatus::OffsetUnqualified);
+        }
+        if (dataSize > maxBytes) { return fail(TopologyStatus::Limit); }
+        const auto count = static_cast<std::uint64_t>(triangles) * 3;
+        if (!count || dataSize > capacity || (dataSize != count * 2 && dataSize != count * 4) ||
+            data > std::numeric_limits<std::uintptr_t>::max() - dataSize) {
+            return fail(TopologyStatus::InvalidSize);
+        }
+        const auto width = static_cast<std::uint32_t>(dataSize / count);
+        if (gpuOffset % width != 0) { return fail(TopologyStatus::OffsetUnqualified); }
+        // OG uploads data directly and applies offset on the GPU destination.
+        return {TopologyStatus::Exact, data, dataSize, width};
+    }
+
     TopologyResult CompareTopology(std::span<const std::uint32_t> expected,
         std::span<const std::uint8_t> actual, std::uint32_t width,
         std::uint32_t vertices, std::span<std::uint64_t> expectedScratch,

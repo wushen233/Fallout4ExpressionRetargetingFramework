@@ -86,6 +86,18 @@ bool TestTriResourceAndExecutor()
         CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
         return false;
     }
+    constexpr std::uint8_t qualifiedFlags = 2 | 16 | 32;
+    const auto window = SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB00, 4368, qualifiedFlags, 256*1024);
+    if (window.status != TopologyStatus::Exact || window.source != 0x1000 ||
+        window.bytes != 26208 || window.width != 2 ||
+        SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB00, 4368, 2, 256*1024).status != TopologyStatus::OffsetUnqualified ||
+        SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB00, 4368, qualifiedFlags|8, 256*1024).status != TopologyStatus::PendingCopy ||
+        SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB00, 4368, qualifiedFlags|1, 256*1024).status != TopologyStatus::InvalidCpuData ||
+        SelectCpuIndexWindow(0x1000, 26208, 26207, 0x545AB00, 4368, qualifiedFlags, 256*1024).status != TopologyStatus::InvalidSize ||
+        SelectCpuIndexWindow(std::numeric_limits<std::uintptr_t>::max()-10, 26208, 26368, 0x545AB00, 4368, qualifiedFlags, 256*1024).status != TopologyStatus::InvalidSize ||
+        SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB01, 4368, qualifiedFlags, 256*1024).status != TopologyStatus::OffsetUnqualified) {
+        return false;
+    }
     const std::array<std::uint32_t, 6> expected{0,1,2, 0,2,3};
     std::array<std::uint64_t, 2> scratchA{}, scratchB{};
     const auto compare = [&](std::array<std::uint16_t, 6> indices) {

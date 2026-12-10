@@ -45,6 +45,7 @@ namespace ferf::runtime
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;
     [[nodiscard]] bool VerifyWeightCallers(std::uintptr_t moduleBase) noexcept;
     [[nodiscard]] bool VerifyExecutorSites(std::uintptr_t moduleBase) noexcept;
+    [[nodiscard]] bool VerifyOgCpuIndexLayout(std::uintptr_t moduleBase) noexcept;
     enum class EvaluatorBackend : std::uint8_t { UnknownModified, VanillaNative, VerifiedCET };
     [[nodiscard]] EvaluatorBackend IdentifyEvaluatorBackend(std::uintptr_t moduleBase) noexcept;
     [[nodiscard]] std::string_view BackendName(EvaluatorBackend backend) noexcept;

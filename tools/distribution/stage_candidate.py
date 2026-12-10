@@ -252,6 +252,7 @@ def main() -> None:
                 ("COPYRIGHT.md", "COPYRIGHT.md"),
                 ("docs/FERF-03C-R2.md", "docs/FERF-03C-R2.md"),
                 ("docs/FERF-03C-R3.md", "docs/FERF-03C-R3.md"),
+                ("docs/FERF-03C-R4.md", "docs/FERF-03C-R4.md"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
                 ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),
                 ("config/FERF.Shinano-Shadow.ini", "experiment-configs/FERF.Shinano-Shadow.ini"),

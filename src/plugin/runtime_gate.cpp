@@ -437,6 +437,17 @@ namespace ferf::runtime
         return result;
     }
 
+    bool VerifyOgCpuIndexLayout(std::uintptr_t moduleBase) noexcept
+    {
+        // OG 1.10.163: index binding offset, CPU upload source, GPU destination.
+        std::array<unsigned char, 0x1D> bind{};
+        std::array<unsigned char, 0x1B> source{};
+        std::array<unsigned char, 0x52> destination{};
+        return ReadCurrent(moduleBase + 0x1D0C06F, bind) && HashBytes(bind) == 0x464C44F2A919912Aull &&
+            ReadCurrent(moduleBase + 0x1D4B413, source) && HashBytes(source) == 0x91E3474727E206E9ull &&
+            ReadCurrent(moduleBase + 0x1D4B470, destination) && HashBytes(destination) == 0x60CBD112078E8A60ull;
+    }
+
     bool VerifyExecutorSites(std::uintptr_t moduleBase) noexcept
     {
         struct Region

@@ -282,25 +282,23 @@ namespace ferf::retarget
             std::memcpy(&e.maxDataSize, header.data() + 0x30, 4);
             std::memcpy(&e.dataSize, header.data() + 0x34, 4);
             std::memcpy(&e.offset, header.data() + 0x48, 4);
-            e.cpuFlags = (header[0x4C] ? 1 : 0) | (header[0x4D] ? 2 : 0) | (header[0x4E] ? 4 : 0);
+            std::uint32_t pendingRequests = 0;
+            std::uintptr_t gpuBuffer = 0;
+            std::memcpy(&pendingRequests, header.data() + 0x44, 4);
+            std::memcpy(&gpuBuffer, header.data(), sizeof(gpuBuffer));
+            const bool audited = runtime::VerifyOgCpuIndexLayout(g_runtime.moduleBase);
+            e.cpuFlags = (header[0x4C] ? 1 : 0) | (header[0x4D] ? 2 : 0) | (header[0x4E] ? 4 : 0) |
+                (pendingRequests ? 8 : 0) | (audited ? 16 : 0) | (gpuBuffer ? 32 : 0);
             if (e.vertices != asset.vertexCount || e.triangles != asset.triangleCount ||
                 !e.triangles || asset.triangleIndices.size() != static_cast<std::size_t>(e.triangles) * 3) {
                 return fail(TopologyStatus::DomainMismatch);
             }
-            if (!e.data) { return fail(TopologyStatus::NoCpuData); }
-            if (e.cpuFlags & 1) { return fail(TopologyStatus::InvalidCpuData); }
-            if (e.cpuFlags & 4) { return fail(TopologyStatus::PendingCopy); }
-            // Do not guess whether nonzero offset is relative to data or GPU storage.
-            if (e.offset) { return fail(TopologyStatus::OffsetUnqualified); }
-            if (e.triangles > kMaxTopologyTriangles || e.dataSize > t_topologyScratch.size()) {
-                return fail(TopologyStatus::Limit);
-            }
-            const auto count = static_cast<std::size_t>(e.triangles) * 3;
-            if (e.dataSize > e.maxDataSize || (e.dataSize != count * 2 && e.dataSize != count * 4)) {
-                return fail(TopologyStatus::InvalidSize);
-            }
-            e.width = static_cast<std::uint32_t>(e.dataSize / count);
-            if (!ReadBytes(e.data, t_topologyScratch.data(), e.dataSize) ||
+            if (e.triangles > kMaxTopologyTriangles) { return fail(TopologyStatus::Limit); }
+            const auto window = SelectCpuIndexWindow(e.data, e.dataSize, e.maxDataSize,
+                e.offset, e.triangles, e.cpuFlags, t_topologyScratch.size());
+            if (window.status != TopologyStatus::Exact) { return fail(window.status); }
+            e.width = window.width;
+            if (!ReadBytes(window.source, t_topologyScratch.data(), window.bytes) ||
                 !ReadBytes(e.indexBuffer, after.data(), after.size())) {
                 return fail(TopologyStatus::Unreadable);
             }
@@ -308,9 +306,9 @@ namespace ferf::retarget
             if (!ReadRaw(e.renderer + 0x10, currentIndex) || currentIndex != e.indexBuffer ||
                 reinterpret_cast<std::uintptr_t>(shape->rendererData) != e.renderer ||
                 shape->numVertices != e.vertices || shape->numTriangles != e.triangles ||
-                std::memcmp(header.data() + 0x08, after.data() + 0x08, 8) ||
+                std::memcmp(header.data(), after.data(), 16) ||
                 std::memcmp(header.data() + 0x30, after.data() + 0x30, 8) ||
-                std::memcmp(header.data() + 0x48, after.data() + 0x48, 7)) {
+                std::memcmp(header.data() + 0x44, after.data() + 0x44, 11)) {
                 return fail(TopologyStatus::MetadataChanged);
             }
             e.result = CompareTopology(asset.triangleIndices,
@@ -734,6 +732,8 @@ namespace ferf::retarget
             a_config.sourceChannelName, g_runtime.sourceChannel,
             runtime::BackendName(a_backend), a_config.targetActorFormId,
             a_config.targetShapeName.empty() ? "UNIQUE_VERTEX_DOMAIN" : a_config.targetShapeName);
+        REX::INFO("[FERF] OG CPU index source layout fingerprint={}",
+            runtime::VerifyOgCpuIndexLayout(g_runtime.moduleBase) ? "PASS" : "UNQUALIFIED");
         g_runtime.status.reason = "shadow-only; proxy writes locked";
         return g_runtime.status;
     }
