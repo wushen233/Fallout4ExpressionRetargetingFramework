@@ -25,6 +25,9 @@ def traces(tmp_path_factory):
     manifest = json.loads(Path(f"{prefix}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["schema"] == 3
     assert manifest["retarget"]["configured"] is True
+    assert manifest["retarget"]["lifecycleEpoch"] == 2
+    assert manifest["retarget"]["observationSerial"] == 1
+    assert manifest["retarget"]["loadBlocked"] is False
     assert manifest["retarget"]["builtShadowPlans"] == 9
     assert manifest["retarget"]["candidateShadowPlans"] == 7
     assert manifest["retarget"]["writeEligible"] is False
@@ -56,6 +59,10 @@ def test_cpp_export_to_analyzer(traces):
                for w in result["targetPartWitnesses"])
     assert len(result["retargetPlanWitnesses"]) == 2
     assert len(result["topologyWitnesses"]) == 2
+    assert len(result["lifetimeWitnesses"]) == 2
+    assert all(w["exportedChainConsistent"] and w["runtimeChainConsistent"] and w["candidate"]
+               and not w["ownershipQualified"] and w["actualHDPT"] == "UNKNOWN"
+               for w in result["lifetimeWitnesses"])
     assert all(w["orderedMatch"] and w["indexWidth"] == 2 and not w["identityQualified"]
                for w in result["topologyWitnesses"])
     assert all(not witness["qualified"] for witness in result["retargetPlanWitnesses"])
@@ -96,6 +103,7 @@ def test_adversarial_trace_integrity(traces, edit):
     assert result["retargetDecodeWitnesses"] == []
     assert result["retargetPlanWitnesses"] == []
     assert result["topologyWitnesses"] == []
+    assert result["lifetimeWitnesses"] == []
     assert result["targetUpdateWitnesses"] == []
     assert result["targetPartWitnesses"] == []
     assert result["retargetDecodeAttempts"] == []
@@ -161,3 +169,18 @@ def test_topology_nonordered_not_exact(traces):
     assert len(result["topologyWitnesses"]) == 2
     assert all(w["status"] == "ORIENTED_MULTISET" and not w["orderedMatch"]
                for w in result["topologyWitnesses"])
+
+
+def test_lifetime_witness_wrong_parent_domain(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, dispatch_geometry="999") if r.site == 21 else r for r in original]
+    assert analyze(rows, meta)["lifetimeWitnesses"] == []
+
+
+def test_lifetime_chain_change_is_not_exported_consistency(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, auxiliary="999") if r.site == 21 and r.flag >> 4 == 3 else r for r in original]
+    result = analyze(rows, meta)
+    assert len(result["lifetimeWitnesses"]) == 2
+    assert all(not w["exportedChainConsistent"] and not w["ownershipQualified"]
+               for w in result["lifetimeWitnesses"])

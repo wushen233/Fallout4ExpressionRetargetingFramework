@@ -7,6 +7,7 @@
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
 #include "ferf/topology.h"
+#include "ferf/resource_binding.h"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -54,10 +55,29 @@ namespace ferf::retarget
             bool secondarySeen = false;
         };
 
+        struct DeclaredPart
+        {
+            std::uintptr_t npc = 0, part = 0;
+            std::uint32_t npcId = 0, partId = 0, slotMask = 0, matches = 0;
+            bool complete = false;
+        };
+
+        struct RecordAnchor
+        {
+            std::uintptr_t table = 0, primary = 0, payload = 0;
+            std::uint32_t count = 0;
+            bool valid = false;
+            bool operator==(const RecordAnchor&) const noexcept = default;
+        };
+
         struct UpdateState
         {
             bool active = false;
             bool target = false;
+            bool bindingObserved = false;
+            std::uint64_t lifecycleEpoch = 0;
+            DeclaredPart declared;
+            ResourceChain resolverChain;
             void* node = nullptr;
             void* currentShape = nullptr;
             void* selectedShape = nullptr;
@@ -98,6 +118,9 @@ namespace ferf::retarget
             bool topologyMatch = false;
             bool planBuilt = false;
             TopologyEvidence topology;
+            ResourceChain entryChain, lockedChain, exitChain;
+            RecordAnchor entryAnchor, lockedAnchor, exitAnchor;
+            bool lockedSample = false;
             bool evaluatorCalled = false;
             bool completeResolution = false;
             bool prefixMatch = false;
@@ -115,16 +138,6 @@ namespace ferf::retarget
             ProxyEvalResult proxy;
             std::uintptr_t proxyRecord = 0;
             ResolvedInputs resolved;
-        };
-
-        struct BindingTokens
-        {
-            void* actorNode = nullptr;
-            void* geometry = nullptr;
-            void* morphData = nullptr;
-            std::uintptr_t table = 0;
-            std::uint32_t primaryCount = 0;
-            std::uintptr_t record = 0;
         };
 
         struct Runtime
@@ -156,9 +169,11 @@ namespace ferf::retarget
             NameProbe proxyName;
             LockFn acquireGeometry = nullptr;
             UnlockFn releaseGeometry = nullptr;
-            BindingTokens binding;
+            BindingObservation binding;
             std::mutex bindingMutex;
-            std::uint32_t stableUpdates = 0;
+            std::atomic<std::uint64_t> lifecycleEpoch{1};
+            std::atomic_bool loadBlocked{false};
+            bool resourceLayoutVerified = false;
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
             std::atomic<std::uint64_t> builtShadowPlans{ 0 };
@@ -185,7 +200,9 @@ namespace ferf::retarget
                 acquireGeometry = nullptr;
                 releaseGeometry = nullptr;
                 binding = {};
-                stableUpdates = 0;
+                lifecycleEpoch.store(1);
+                loadBlocked.store(false);
+                resourceLayoutVerified = false;
                 ownerThread.store(0);
                 stickyWriteDisabled.store(false);
                 builtShadowPlans.store(0);
@@ -317,22 +334,170 @@ namespace ferf::retarget
             return e;
         }
 
-        bool TokenMatches(
-            void* a_node, void* a_geometry, void* a_morphData,
-            std::uintptr_t a_table, std::uint32_t a_primaryCount, std::uintptr_t a_record) noexcept
+        // Bounded leaf traversal mirrors the fixed-string pool indirection;
+        // no string interning, refcount changes or additional engine locks.
+        std::uintptr_t LeafHandle(std::uintptr_t handle) noexcept
         {
-            const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
-            if (!lock) { return false; }
-            auto& binding = g_runtime.binding;
-            if (binding.actorNode != a_node || binding.geometry != a_geometry ||
-                binding.morphData != a_morphData || binding.table != a_table ||
-                binding.primaryCount != a_primaryCount || binding.record != a_record) {
-                binding = { a_node, a_geometry, a_morphData, a_table, a_primaryCount, a_record };
-                g_runtime.stableUpdates = 1;
-            } else if (g_runtime.stableUpdates < g_runtime.config.minimumStableUpdates) {
-                ++g_runtime.stableUpdates;
+            for (unsigned depth = 0; handle && depth < 8; ++depth) {
+                std::uint16_t flags = 0;
+                if (!ReadRaw(handle + 8, flags)) { return 0; }
+                if (!(flags & 0x4000)) { return handle; }
+                if (!ReadRaw(handle + 0x10, handle)) { return 0; }
             }
-            return g_runtime.stableUpdates >= g_runtime.config.minimumStableUpdates;
+            return 0;
+        }
+
+        bool DeclaredPathMatches(std::uintptr_t handle) noexcept
+        {
+            const auto leaf = LeafHandle(handle);
+            std::uint16_t flags = 0;
+            std::uint32_t length = 0;
+            std::array<char, 512> path{};
+            if (!leaf || !ReadRaw(leaf + 8, flags) || (flags & 0x8000) ||
+                !ReadRaw(leaf + 0x10, length) || !length || length >= path.size() ||
+                !ReadBytes(leaf + 0x18, path.data(), length)) { return false; }
+            auto a = std::string_view(path.data(), length);
+            auto b = std::string_view(g_runtime.config.proxyTriPath);
+            const auto norm = [](char c) {
+                if (c == '\\') { return '/'; }
+                return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+            };
+            const auto strip = [&](std::string_view v) {
+                constexpr std::string_view prefix = "meshes/";
+                if (v.size() >= prefix.size()) {
+                    bool equal = true;
+                    for (std::size_t i = 0; i < prefix.size(); ++i) { equal &= norm(v[i]) == prefix[i]; }
+                    if (equal) { v.remove_prefix(prefix.size()); }
+                }
+                return v;
+            };
+            a = strip(a); b = strip(b);
+            if (a.size() != b.size()) { return false; }
+            for (std::size_t i = 0; i < a.size(); ++i) { if (norm(a[i]) != norm(b[i])) { return false; } }
+            return true;
+        }
+
+        DeclaredPart FindDeclaredPart(std::uintptr_t npc) noexcept
+        {
+            DeclaredPart out;
+            out.npc = npc;
+            if (!npc || !ReadRaw(npc + 0x14, out.npcId)) { return out; }
+            // Only the actor's stored base/template lists and extra parts;
+            // deliberately do not traverse the mutable alternate-list map.
+            std::array<std::uintptr_t, 64> parts{};
+            std::size_t count = 0;
+            const auto append = [&](std::uintptr_t part) {
+                if (!part) { return false; }
+                if (std::find(parts.begin(), parts.begin() + count, part) != parts.begin() + count) { return true; }
+                if (count == parts.size()) { return false; }
+                parts[count++] = part;
+                return true;
+            };
+            std::array<std::uintptr_t, 8> visited{};
+            for (unsigned depth = 0; npc; ++depth) {
+                if (depth == visited.size() || std::find(visited.begin(), visited.begin() + depth, npc) != visited.begin() + depth) { return out; }
+                visited[depth] = npc;
+                std::uintptr_t list = 0, next = 0;
+                std::uint8_t size = 0, type = 0;
+                if (!ReadRaw(npc + 0x1A, type) || type != static_cast<std::uint8_t>(RE::TESNPC::FORM_ID) ||
+                    !ReadRaw(npc + 0x2D0, list) || !ReadRaw(npc + 0x2E8, size) || size > parts.size() ||
+                    !ReadRaw(npc + 0x270, next)) { return out; }
+                for (unsigned i = 0; i < size; ++i) {
+                    std::uintptr_t p = 0;
+                    if (!list || !ReadRaw(list + i * 8, p) || !append(p)) { return out; }
+                }
+                npc = next;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto p = parts[i];
+                std::uint8_t type = 0;
+                std::uint32_t id = 0, size = 0, capacity = 0;
+                std::uintptr_t extras = 0;
+                if (!ReadRaw(p + 0x1A, type) || type != static_cast<std::uint8_t>(RE::BGSHeadPart::FORM_ID) ||
+                    !ReadRaw(p + 0x14, id) || !ReadRaw(p + 0x78, extras) ||
+                    !ReadRaw(p + 0x80, capacity) || !ReadRaw(p + 0x88, size) ||
+                    size > capacity || size > parts.size()) { return out; }
+                for (unsigned j = 0; j < size; ++j) {
+                    std::uintptr_t e = 0;
+                    if (!extras || !ReadRaw(extras + j * 8, e) || !append(e)) { return out; }
+                }
+                std::uint32_t slots = 0;
+                for (unsigned slot = 0; slot < 3; ++slot) {
+                    std::uintptr_t handle = 0;
+                    if (!ReadRaw(p + 0xD0 + slot * 0x30, handle)) { return out; }
+                    if (DeclaredPathMatches(handle)) { slots |= 1u << slot; }
+                }
+                if (slots) {
+                    ++out.matches;
+                    if (out.matches == 1) { out.part = p; out.partId = id; out.slotMask = slots; }
+                }
+            }
+            out.complete = true;
+            if (out.matches != 1) { out.part = 0; out.partId = 0; out.slotMask = 0; }
+            return out;
+        }
+
+        ResourceChain ReadResourceChain(void* node, void* geometry, void* expected) noexcept
+        {
+            ResourceChain r;
+            const auto fail = [&](std::uint8_t status) { r.status = status; return r; };
+            if (!g_runtime.resourceLayoutVerified) { return fail(2); }
+            const auto shape = reinterpret_cast<std::uintptr_t>(geometry);
+            const auto n = reinterpret_cast<std::uintptr_t>(node);
+            if (!shape || !n || !expected) { return fail(3); }
+            std::uintptr_t key = 0, array = 0;
+            std::uint32_t size = 0, capacity = 0;
+            if (!ReadRaw(g_runtime.moduleBase + 0x5A00EA0, key) || !(key = LeafHandle(key)) ||
+                !ReadRaw(shape + 0x20, r.container) || !r.container ||
+                !ReadRaw(r.container, array) || !ReadRaw(r.container + 8, capacity) ||
+                !ReadRaw(r.container + 0x10, size) || !array || !size || size > capacity || size > 64) { return fail(4); }
+            unsigned matches = 0, matchedIndex = 0;
+            for (unsigned i = 0; i < size; ++i) {
+                std::uintptr_t extra = 0, name = 0;
+                if (!ReadRaw(array + i * 8, extra) || !extra || !ReadRaw(extra + 0x10, name)) { return fail(4); }
+                if (LeafHandle(name) == key) { r.extra = extra; matchedIndex = i; ++matches; }
+            }
+            if (matches != 1) { return fail(5); }
+            if (!ReadRaw(r.extra + 0x18, r.holder) || !r.holder ||
+                !ReadRaw(r.holder + 0x18, r.holderLock)) { return fail(6); }
+            if (r.holderLock) { return fail(7); }
+            std::uintptr_t intermediate = 0;
+            if (!ReadRaw(r.holder + 0x10, r.link) || !r.link ||
+                !ReadRaw(r.link + 0x18, r.middle) || !r.middle ||
+                !ReadRaw(r.middle + 0x20, r.owner) || !r.owner ||
+                !ReadRaw(r.owner + 0x58, r.morphData) || !r.morphData ||
+                !ReadRaw(r.morphData + 8, r.refs) ||
+                !ReadRaw(n + 0x180, r.nodeResource) || !ReadRaw(n + 0x170, r.animation)) { return fail(6); }
+            if (r.morphData != reinterpret_cast<std::uintptr_t>(expected) || !r.refs) { return fail(8); }
+            std::uint32_t afterSize = 0, lock = 0;
+            std::uintptr_t afterArray = 0;
+            if (!ReadRaw(shape + 0x20, intermediate) || intermediate != r.container ||
+                !ReadRaw(r.container, afterArray) || afterArray != array ||
+                !ReadRaw(r.container + 0x10, afterSize) || afterSize != size ||
+                !ReadRaw(array + matchedIndex * 8, intermediate) || intermediate != r.extra ||
+                !ReadRaw(r.extra + 0x18, intermediate) || intermediate != r.holder ||
+                !ReadRaw(r.holder + 0x10, intermediate) || intermediate != r.link ||
+                !ReadRaw(r.link + 0x18, intermediate) || intermediate != r.middle ||
+                !ReadRaw(r.middle + 0x20, intermediate) || intermediate != r.owner ||
+                !ReadRaw(r.owner + 0x58, intermediate) || intermediate != r.morphData ||
+                !ReadRaw(r.holder + 0x18, lock) || lock ||
+                !ReadRaw(n + 0x180, intermediate) || intermediate != r.nodeResource ||
+                !ReadRaw(n + 0x170, intermediate) || intermediate != r.animation) { return fail(9); }
+            r.status = 1;
+            return r;
+        }
+
+        RecordAnchor ReadRecordAnchor(void* fmd, std::uintptr_t record) noexcept
+        {
+            RecordAnchor a;
+            if (!fmd || !record || !ReadRaw(reinterpret_cast<std::uintptr_t>(fmd) + 0x10, a.table) || !a.table ||
+                !ReadRaw(a.table, a.primary) || !a.primary ||
+                !ReadRaw(a.table + 0x10, a.count) || !a.count || a.count > kMaxTableRecords ||
+                record < a.primary || (record - a.primary) % kPrimaryStride ||
+                (record - a.primary) / kPrimaryStride >= a.count ||
+                !ReadRaw(record + 0x10, a.payload) || !a.payload) { return a; }
+            a.valid = true;
+            return a;
         }
 
         bool ReadTable(void* a_morphData, std::uintptr_t& a_table, std::uint32_t& a_primaryCount,
@@ -724,6 +889,8 @@ namespace ferf::retarget
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;
         g_runtime.status.assetValid = true;
         g_runtime.status.shadowReady = true;
+        g_runtime.resourceLayoutVerified = runtime::VerifyOgResourceChain(a_moduleBase);
+        REX::INFO("[FERF] OG resource chain layout fingerprint={}", g_runtime.resourceLayoutVerified ? "PASS" : "UNQUALIFIED");
         REX::INFO("[FERF] retarget asset={} hash={} vertices={} triangles={} record={} ordinal={} "
             "source={} channel={} backend={} targetActor=0x{:X} targetShape={}",
             a_config.proxyTriPath, a_config.proxyTriSha256, g_runtime.asset.vertexCount,
@@ -745,6 +912,7 @@ namespace ferf::retarget
         t_dispatch = {};
         if (!g_runtime.status.configured) { return false; }
         t_update.active = true;
+        t_update.lifecycleEpoch = g_runtime.lifecycleEpoch.load();
         t_update.node = a_node;
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
         auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
@@ -754,6 +922,10 @@ namespace ferf::retarget
             const auto* actor = static_cast<RE::Actor*>(ref);
             t_update.actor = actor->GetFormID();
             t_update.race = actor->race ? actor->race->GetFormID() : 0;
+            if (t_update.target && g_runtime.resourceLayoutVerified && !g_runtime.loadBlocked.load() &&
+                runtime::VerifyOgResourceChain(g_runtime.moduleBase)) {
+                t_update.declared = FindDeclaredPart(reinterpret_cast<std::uintptr_t>(actor->GetObjectReference()));
+            }
         }
         witness.site = diagnostics::Site::TargetUpdate;
         witness.node = reinterpret_cast<std::uintptr_t>(a_node);
@@ -768,6 +940,10 @@ namespace ferf::retarget
     void EndUpdate() noexcept
     {
         if (--t_updateDepth != 0) { return; }
+        if (t_update.target && (!t_update.bindingObserved || t_update.targetAmbiguous)) {
+            const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
+            if (lock && t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load()) { g_runtime.binding.Invalidate(); }
+        }
         t_dispatch = {};
         t_update = {};
     }
@@ -778,6 +954,7 @@ namespace ferf::retarget
         // Reset the part-local witness on every resolver, including rejections.
         // A matching vertex domain is allowed for read-only basis evidence only.
         t_update.resolvedMorphData = nullptr;
+        t_update.resolverChain = {};
         t_update.currentShape = nullptr;
         t_update.basisShape = nullptr;
         t_update.decodeGeometry = nullptr;
@@ -834,7 +1011,13 @@ namespace ferf::retarget
 
     void EndPart(void* morphData) noexcept
     {
-        if (t_updateDepth == 1) { t_update.resolvedMorphData = morphData; }
+        if (t_updateDepth == 1) {
+            t_update.resolvedMorphData = morphData;
+            if (t_update.currentShape && !t_update.targetAmbiguous && !g_runtime.loadBlocked.load() &&
+                t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load() && runtime::VerifyOgResourceChain(g_runtime.moduleBase)) {
+                t_update.resolverChain = ReadResourceChain(t_update.node, t_update.currentShape, morphData);
+            }
+        }
     }
 
     void OnReset(void* a_shape) noexcept
@@ -945,6 +1128,14 @@ namespace ferf::retarget
                 return result(14);
             }
         }
+        if (t_dispatch.active && t_dispatch.geometry == t_update.decodeGeometry && t_dispatch.proxyRecord &&
+            !g_runtime.loadBlocked.load() && t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load()) {
+            // Native evaluator holds the dynamic geometry lock here. Only bounded
+            // memory reads; do not acquire holder locks or call engine APIs.
+            t_dispatch.lockedChain = ReadResourceChain(t_update.node, t_dispatch.geometry, t_dispatch.morphData);
+            t_dispatch.lockedAnchor = ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord);
+            t_dispatch.lockedSample = true;
+        }
         return result(1);
     }
 
@@ -966,7 +1157,8 @@ namespace ferf::retarget
         }
         if (!t_update.target || t_update.targetAmbiguous || !t_update.currentShape ||
             a_geometry != t_update.currentShape ||
-            !g_runtime.status.configured) {
+            !g_runtime.status.configured || g_runtime.loadBlocked.load() ||
+            t_update.lifecycleEpoch != g_runtime.lifecycleEpoch.load()) {
             return;
         }
         t_dispatch.active = true;
@@ -1007,8 +1199,10 @@ namespace ferf::retarget
         t_dispatch.topology = ComputeTopology(a_geometry, g_runtime.asset);
         t_dispatch.topologyMatch = t_dispatch.topology.result.status == TopologyStatus::Exact &&
             t_dispatch.topology.result.actualHash == g_runtime.asset.topologyHash;
-        t_dispatch.bindingStable = TokenMatches(
-            t_update.node, a_geometry, a_morphData, table, primaryCount, t_dispatch.proxyRecord);
+        if (runtime::VerifyOgResourceChain(g_runtime.moduleBase)) {
+            t_dispatch.entryChain = ReadResourceChain(t_update.node, a_geometry, a_morphData);
+        }
+        t_dispatch.entryAnchor = ReadRecordAnchor(a_morphData, t_dispatch.proxyRecord);
 
     }
 
@@ -1097,7 +1291,7 @@ namespace ferf::retarget
     }
 
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison) noexcept
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 6>& lifetime) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1120,7 +1314,47 @@ namespace ferf::retarget
                 g_runtime.lastProxyWeightBits.store(std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight));
             }
         }
-        const bool candidate = t_dispatch.planBuilt && (zero || (t_dispatch.evaluatorEntries == 1 &&
+        const auto epoch = t_update.lifecycleEpoch;
+        if (!g_runtime.loadBlocked.load() && epoch == g_runtime.lifecycleEpoch.load() &&
+            runtime::VerifyOgResourceChain(g_runtime.moduleBase)) {
+            t_dispatch.exitChain = ReadResourceChain(t_update.node, t_dispatch.geometry, t_dispatch.morphData);
+            t_dispatch.exitAnchor = ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord);
+        }
+        const bool chainConsistent = t_dispatch.lockedSample &&
+            t_update.resolverChain.SameIdentity(t_dispatch.entryChain) &&
+            t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain) &&
+            t_dispatch.lockedChain.SameIdentity(t_dispatch.exitChain);
+        const bool anchorConsistent = t_dispatch.entryAnchor.valid &&
+            t_dispatch.entryAnchor == t_dispatch.lockedAnchor &&
+            t_dispatch.lockedAnchor == t_dispatch.exitAnchor;
+        bool epochCurrent = false;
+        std::uint64_t serial = 0;
+        unsigned stable = 0;
+        {
+            const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
+            if (lock) {
+                epochCurrent = epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load();
+                const auto& chain = t_dispatch.entryChain;
+                const auto& anchor = t_dispatch.entryAnchor;
+                ObservedBinding token{{reinterpret_cast<std::uintptr_t>(t_update.node),
+                    reinterpret_cast<std::uintptr_t>(t_dispatch.geometry), chain.container, chain.extra, chain.holder,
+                    chain.link, chain.middle, chain.owner, chain.morphData, chain.nodeResource, chain.animation,
+                    anchor.table, anchor.primary, anchor.count, t_dispatch.proxyRecord, anchor.payload,
+                    t_dispatch.topology.renderer, t_dispatch.topology.indexBuffer, t_dispatch.topology.data, t_update.basisBase}};
+                const bool first = !t_update.bindingObserved;
+                t_update.bindingObserved = true;
+                t_dispatch.bindingStable = g_runtime.binding.Observe(epoch, token,
+                    first && epochCurrent && chainConsistent && anchorConsistent && t_dispatch.topologyMatch,
+                    g_runtime.config.minimumStableUpdates);
+                serial = g_runtime.binding.Serial();
+                stable = g_runtime.binding.Stable();
+            }
+        }
+        // A zero-native hypothetical plan has no locked decode witness and is
+        // not a lifecycle-consistent candidate in R5.
+        const bool candidate = epochCurrent && epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
+            chainConsistent && anchorConsistent &&
+            t_dispatch.planBuilt && (zero || (t_dispatch.evaluatorEntries == 1 &&
             t_dispatch.prefixMatch && t_dispatch.actualAuxEligible && t_dispatch.decodeBasis == 1)) && backendMatch &&
             t_dispatch.proxyRecord && t_dispatch.topologyMatch && t_dispatch.bindingStable &&
             t_update.resetEntered && t_update.commitReturned && t_update.basisValid &&
@@ -1150,6 +1384,48 @@ namespace ferf::retarget
         comparison.flag = topology.flag;
         comparison.morphData = topology.morphData;
         comparison.dispatchGeometry = topology.dispatchGeometry;
+        auto& declaration = lifetime[0];
+        declaration.site = diagnostics::Site::DeclaredHeadPart;
+        declaration.shape = t_update.declared.npc;
+        declaration.geometry = t_update.declared.part;
+        declaration.base = t_update.declared.npcId;
+        declaration.resourceArgument = t_update.declared.partId;
+        declaration.auxiliary = t_update.declared.slotMask;
+        declaration.count = t_update.declared.matches;
+        declaration.flag = t_update.declared.complete ? 1 : 0;
+        const std::array<const ResourceChain*,4> phases{&t_update.resolverChain, &t_dispatch.entryChain,
+            &t_dispatch.lockedChain, &t_dispatch.exitChain};
+        for (unsigned i = 0; i < phases.size(); ++i) {
+            auto& event = lifetime[i+1];
+            const auto& chain = *phases[i];
+            event.site = diagnostics::Site::ResourceChain;
+            event.shape = chain.extra;
+            event.geometry = chain.holder;
+            event.base = chain.link;
+            event.resourceArgument = chain.middle;
+            event.auxiliary = chain.owner;
+            event.node = chain.nodeResource;
+            event.count = chain.refs;
+            event.flag = static_cast<std::uint8_t>(((i+1) << 4) | chain.status);
+            event.morphData = chain.morphData;
+            event.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_dispatch.geometry);
+        }
+        auto& binding = lifetime[5];
+        binding.site = diagnostics::Site::LifetimeBinding;
+        binding.shape = t_dispatch.entryAnchor.table;
+        binding.geometry = t_dispatch.proxyRecord;
+        binding.base = epoch;
+        binding.resourceArgument = serial;
+        binding.auxiliary = t_dispatch.entryAnchor.payload;
+        binding.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        binding.count = stable;
+        binding.flag = (chainConsistent ? 1 : 0) | (epochCurrent ? 2 : 0) |
+            (anchorConsistent ? 4 : 0) | (t_dispatch.bindingStable ? 8 : 0) |
+            (t_update.declared.complete && t_update.declared.matches == 1 ? 16 : 0) |
+            (t_dispatch.lockedSample ? 32 : 0) | (g_runtime.resourceLayoutVerified ? 64 : 0) |
+            (candidate ? 128 : 0);
+        declaration.dispatchGeometry = binding.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_dispatch.geometry);
+        declaration.morphData = binding.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -1181,6 +1457,14 @@ namespace ferf::retarget
         return false;
     }
 
+    void InvalidateBinding(bool loadBlocked) noexcept
+    {
+        const std::lock_guard lock(g_runtime.bindingMutex);
+        g_runtime.loadBlocked.store(loadBlocked);
+        g_runtime.lifecycleEpoch.fetch_add(1);
+        g_runtime.binding.Invalidate();
+    }
+
     diagnostics::RetargetManifestSnapshot ManifestSnapshot()
     {
         const std::lock_guard lock(g_runtime.bindingMutex);
@@ -1189,7 +1473,10 @@ namespace ferf::retarget
             .assetValid = g_runtime.status.assetValid,
             .shadowReady = g_runtime.status.shadowReady,
             .stickyWriteDisabled = g_runtime.stickyWriteDisabled.load(),
-            .stableUpdates = g_runtime.stableUpdates,
+            .stableUpdates = g_runtime.binding.Stable(),
+            .lifecycleEpoch = g_runtime.lifecycleEpoch.load(),
+            .observationSerial = g_runtime.binding.Serial(),
+            .loadBlocked = g_runtime.loadBlocked.load(),
             .builtShadowPlans = g_runtime.builtShadowPlans.load(),
             .candidateShadowPlans = g_runtime.candidateShadowPlans.load(),
             .mergedExecutions = g_runtime.mergedExecutions.load(),

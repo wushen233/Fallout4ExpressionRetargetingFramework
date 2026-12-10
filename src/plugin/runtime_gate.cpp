@@ -437,6 +437,21 @@ namespace ferf::runtime
         return result;
     }
 
+    bool VerifyOgResourceChain(std::uintptr_t moduleBase) noexcept
+    {
+        // Resolver, holder traversal, extra-data lookup and index search, OG only.
+        std::array<unsigned char, 0x89> resolver{};
+        std::array<unsigned char, 0xC3> holder{};
+        std::array<unsigned char, 0x44> lookup{};
+        std::array<unsigned char, 0xA8> search{};
+        std::array<unsigned char, 0xC5> extra{};
+        return ReadCurrent(moduleBase + 0x687D80, resolver) && HashBytes(resolver) == 0xA3E58115FCB0F27Aull &&
+            ReadCurrent(moduleBase + 0x67EBD0, holder) && HashBytes(holder) == 0xCFA8745A98CE5DACull &&
+            ReadCurrent(moduleBase + 0x1B97A10, lookup) && HashBytes(lookup) == 0xA1351A896CB56FC2ull &&
+            ReadCurrent(moduleBase + 0x1B969F0, search) && HashBytes(search) == 0xE5BB8B10E16BE25Cull &&
+            ReadCurrent(moduleBase + 0x1B982B0, extra) && HashBytes(extra) == 0xE2958C95995B1277ull;
+    }
+
     bool VerifyOgCpuIndexLayout(std::uintptr_t moduleBase) noexcept
     {
         // OG 1.10.163: index binding offset, CPU upload source, GPU destination.

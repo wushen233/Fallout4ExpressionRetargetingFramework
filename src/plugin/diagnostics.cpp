@@ -49,7 +49,13 @@ namespace ferf::diagnostics
                     g_capturing = false;
                     (void)ExportTrace();
                 }
+                if (type == F4SE::MessagingInterface::kPreLoadGame) { retarget::InvalidateBinding(true); }
                 return;
+            }
+            if (type == F4SE::MessagingInterface::kPostLoadGame) {
+                retarget::InvalidateBinding(!(a_message->dataLen == 1 && a_message->data));
+            } else if (type == F4SE::MessagingInterface::kNewGame) {
+                retarget::InvalidateBinding(false);
             }
             const bool loaded = type == F4SE::MessagingInterface::kPostLoadGame &&
                 g_config.captureOnLoad && a_message->dataLen == 1 && a_message->data;

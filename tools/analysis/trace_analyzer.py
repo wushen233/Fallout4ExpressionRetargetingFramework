@@ -33,6 +33,9 @@ SITE_NAMES = {
     17: "TargetPart",
     18: "TopologyBuffer",
     19: "TopologyCompare",
+    20: "DeclaredHeadPart",
+    21: "ResourceChain",
+    22: "LifetimeBinding",
 }
 
 
@@ -358,6 +361,74 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     for row in ordered:
         if row.enter and row.site in (18, 19) and row.scope in complete_scope_ids:
             topology_children[row.parent_invocation].append(row)
+    lifetime_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site in (15, 20, 21, 22) and row.scope in complete_scope_ids:
+            lifetime_children[row.parent_invocation].append(row)
+    lifetime_witnesses = []
+    phase_names = {1: "RESOLVER_RETURN", 2: "DISPATCH_ENTRY", 3: "LOCKED_DECODE", 4: "DISPATCH_RETURN"}
+    chain_status = {0: "NOT_ATTEMPTED", 1: "OBSERVED", 2: "LAYOUT_UNQUALIFIED",
+                    3: "NO_CONTEXT", 4: "EXTRA_CONTAINER_UNAVAILABLE", 5: "EXTRA_NOT_UNIQUE",
+                    6: "CHAIN_UNREADABLE", 7: "HOLDER_BUSY", 8: "MORPH_OR_REF_MISMATCH",
+                    9: "METADATA_CHANGED"}
+    fields = ("flag", "shape", "geometry", "base", "resource_argument", "auxiliary",
+              "count", "node", "dispatch_geometry", "morph_data")
+    for batch_id, siblings in lifetime_children.items():
+        pair = events.get(batch_id, [])
+        if len(pair) != 2 or pair[0].site != 5 or batch_id not in witness_batches:
+            continue
+        batch = pair[0]
+        declaration = [r for r in siblings if r.site == 20]
+        phases = [r for r in siblings if r.site == 21]
+        binding = [r for r in siblings if r.site == 22]
+        plans = [r for r in siblings if r.site == 15]
+        if len(declaration) != 1 or len(phases) != 4 or len(binding) != 1 or len(plans) != 1:
+            continue
+        d, b, plan = declaration[0], binding[0], plans[0]
+        if [r.flag >> 4 for r in phases] != [1, 2, 3, 4]:
+            continue
+        if not all(r.scope == batch.scope and r.head_part == batch.head_part != 0
+                   and r.dispatch_geometry == batch.dispatch_geometry != "0"
+                   for r in siblings):
+            continue
+        if not all(len(events[r.event_id]) == 2 and
+                   all(getattr(r, name) == getattr(events[r.event_id][1], name) for name in fields)
+                   for r in siblings):
+            continue
+        if not (d.morph_data == b.morph_data == plan.morph_data == batch.morph_data != "0" and
+                d.sequence < phases[0].sequence < phases[1].sequence < phases[2].sequence <
+                phases[3].sequence < b.sequence < plan.sequence and
+                b.geometry == plan.geometry and b.node == plan.node and
+                bool(b.flag & 128) == bool(plan.flag & 32)):
+            continue
+        chains = [{"phase": phase_names[r.flag >> 4],
+                   "status": chain_status.get(r.flag & 15, "UNKNOWN"),
+                   "extra": r.shape, "holder": r.geometry, "link": r.base,
+                   "middle": r.resource_argument, "owner": r.auxiliary,
+                   "morphData": r.morph_data, "nodeResource": r.node, "sampledRefCount": r.count}
+                  for r in phases]
+        chain_fields = ("shape", "geometry", "base", "resource_argument", "auxiliary", "node", "morph_data")
+        exported_consistent = all((r.flag & 15) == 1 and r.morph_data == batch.morph_data and r.count > 0 and
+                                  all(getattr(r, key) == getattr(phases[0], key) for key in chain_fields)
+                                  for r in phases)
+        lifetime_witnesses.append({
+            "epoch": batch.capture_epoch, "scope": batch.scope, "headPart": batch.head_part,
+            "batch": batch_id, "geometry": batch.dispatch_geometry, "morphData": batch.morph_data,
+            "declaredNpc": d.shape, "declaredNpcFormId": int(d.base),
+            "declaredHeadPart": d.geometry, "declaredHeadPartFormId": int(d.resource_argument),
+            "declaredMorphSlots": int(d.auxiliary), "declaredMatches": d.count,
+            "declarationScanComplete": bool(d.flag & 1),
+            "actualHDPT": "UNKNOWN", "loadedResource": "UNKNOWN",
+            "phases": chains, "exportedChainConsistent": exported_consistent,
+            "runtimeChainConsistent": bool(b.flag & 1), "epochCurrent": bool(b.flag & 2),
+            "recordAnchorConsistent": bool(b.flag & 4), "bindingStable": bool(b.flag & 8),
+            "uniqueDeclaration": bool(b.flag & 16), "lockedSample": bool(b.flag & 32),
+            "layoutVerified": bool(b.flag & 64), "candidate": bool(b.flag & 128),
+            "lifecycleEpoch": int(b.base), "observationSerial": int(b.resource_argument),
+            "stableUpdates": b.count, "table": b.shape, "record": b.geometry,
+            "payload": b.auxiliary, "faceNode": b.node,
+            "identityQualified": False, "ownershipQualified": False,
+            "nativeGeneration": "UNKNOWN", "synchronizationQualified": False})
     for sample in qualified_dispatches:
         sample["strictUpdateWitness"] = sample["event"] in witness_batches
 
@@ -366,7 +437,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -508,6 +579,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                     and getattr(events[comp.event_id][1], field) == getattr(comp, field)
                     for field in ("flag", "shape", "geometry", "base", "resource_argument", "auxiliary", "count", "node", "dispatch_geometry", "morph_data"))
         ],
+        "lifetimeWitnesses": lifetime_witnesses,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

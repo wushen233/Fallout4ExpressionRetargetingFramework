@@ -2,6 +2,7 @@
 #include "ferf/packed_diff.h"
 #include "ferf/tri_resource.h"
 #include "ferf/topology.h"
+#include "ferf/resource_binding.h"
 
 #include <algorithm>
 #include <array>
@@ -86,6 +87,28 @@ bool TestTriResourceAndExecutor()
         CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
         return false;
     }
+    ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
+        .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
+    auto changedChain = chain;
+    changedChain.refs = 3;
+    if (!chain.SameIdentity(changedChain)) { return false; }
+    changedChain.owner = 10;
+    if (chain.SameIdentity(changedChain)) { return false; }
+    changedChain = chain;
+    changedChain.status = 4;
+    if (chain.SameIdentity(changedChain)) { return false; }
+    BindingObservation binding;
+    ObservedBinding token{};
+    token.tokens[0] = 123;
+    if (binding.Observe(1,token,true,3) || binding.Observe(1,token,true,3) ||
+        !binding.Observe(1,token,true,3) || binding.Serial()!=1 || binding.Stable()!=3 ||
+        binding.Observe(2,token,true,3) || binding.Serial()!=2 || binding.Stable()!=1 ||
+        binding.Observe(2,token,false,3) || binding.Stable()!=0 ||
+        binding.Observe(2,token,true,3) || binding.Serial()!=3) { return false; }
+    token.tokens[1] = 456;
+    if (binding.Observe(2,token,true,3) || binding.Serial()!=4) { return false; }
+    binding.Invalidate();
+    if (binding.Stable()!=0 || binding.Observe(2,token,true,3) || binding.Serial()!=5) { return false; }
     constexpr std::uint8_t qualifiedFlags = 2 | 16 | 32;
     const auto window = SelectCpuIndexWindow(0x1000, 26208, 26368, 0x545AB00, 4368, qualifiedFlags, 256*1024);
     if (window.status != TopologyStatus::Exact || window.source != 0x1000 ||

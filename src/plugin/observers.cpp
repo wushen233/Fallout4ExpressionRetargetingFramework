@@ -243,9 +243,14 @@ namespace ferf::diagnostics
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
-                if (retarget::EndDispatch(witness, topology, comparison)) {
+                std::array<TraceEvent, 6> lifetime{};
+                if (retarget::EndDispatch(witness, topology, comparison, lifetime)) {
                     g_capture.Observe(topology, [] {});
                     g_capture.Observe(comparison, [] {});
+                    for (auto& e : lifetime) {
+                        e.thread = GetCurrentThreadId();
+                        g_capture.Observe(e, [] {});
+                    }
                     g_capture.Observe(witness, [] {});
                 }
             }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });

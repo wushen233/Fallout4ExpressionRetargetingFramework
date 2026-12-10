@@ -113,7 +113,8 @@ bool ExportTraceFixtures(const char* path)
         std::ofstream manifest(std::string(path) + ".manifest.json");
         manifest << "{\n  \"schema\": 3,\n";
         WriteRetargetManifestTail(manifest, {.configured = true, .assetValid = true,
-            .shadowReady = true, .stableUpdates = 3, .builtShadowPlans = 9, .candidateShadowPlans = 7});
+            .shadowReady = true, .stableUpdates = 3, .lifecycleEpoch = 2, .observationSerial = 1,
+            .builtShadowPlans = 9, .candidateShadowPlans = 7});
         if (!manifest) { return false; }
     }
     capture.Start();
@@ -169,8 +170,21 @@ bool ExportTraceFixtures(const char* path)
                     capture.Observe({.thread = 7, .site = Site::TopologyCompare,
                         .morphData = 123, .base = 55, .resourceArgument = 2, .auxiliary = 55,
                         .node = 0xFFFFFFFF, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
+                    capture.Observe({.thread = 7, .site = Site::DeclaredHeadPart,
+                        .shape = 500, .geometry = 600, .morphData = 123, .base = 7,
+                        .resourceArgument = 99, .auxiliary = 2, .dispatchGeometry = 42, .count = 1, .flag = 1}, [] {});
+                    for (unsigned phase = 1; phase <= 4; ++phase) {
+                        capture.Observe({.thread = 7, .site = Site::ResourceChain,
+                            .shape = 10, .geometry = 20, .morphData = 123, .base = 30,
+                            .resourceArgument = 40, .auxiliary = 50, .node = 60,
+                            .dispatchGeometry = 42, .count = 2, .flag = static_cast<std::uint8_t>((phase << 4) | 1)}, [] {});
+                    }
+                    capture.Observe({.thread = 7, .site = Site::LifetimeBinding,
+                        .shape = 300, .geometry = 123, .morphData = 123, .base = 1,
+                        .resourceArgument = 1, .auxiliary = 400, .node = 12,
+                        .dispatchGeometry = 42, .count = 3, .flag = 255}, [] {});
                     capture.Observe({.thread = 7, .site = Site::RetargetPlan,
-                        .geometry = 123, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});
+                        .geometry = 123, .morphData = 123, .node = 12, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});
                 }, snapshot);
             });
         }

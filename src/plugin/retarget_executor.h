@@ -71,7 +71,8 @@ namespace ferf::retarget
         const float* a_weights,
         void* a_geometry) noexcept;
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison) noexcept;
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 6>& lifetime) noexcept;
+    void InvalidateBinding(bool loadBlocked) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,
         const void* a_records,
