@@ -92,6 +92,7 @@ namespace ferf::diagnostics
             GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnSave", 0, path.c_str()) == 1,
             std::clamp(GetPrivateProfileIntW(L"Diagnostics", L"CaptureDurationMs", 500, path.c_str()), 1u, 5000u),
             token,
+            GetPrivateProfileIntW(L"Diagnostics", L"QualifyResource", 0, path.c_str()) == 1,
             valid
         };
     }
@@ -116,13 +117,14 @@ namespace ferf::diagnostics
             a_moduleBase,
             a_profile,
             a_config.enableDispatcherHook,
-            a_config.enableResetObserver);
+            a_config.enableResetObserver, a_config.qualifyResource);
         auto transaction = std::make_unique<hook::Transaction>(sites);
         const auto status = transaction->Install(a_reason);
         switch (status) {
         case hook::Status::Installed:
             g_siteMask = (a_config.enableDispatcherHook ? 0x060u : 0u) |
-                         (a_config.enableResetObserver ? 0x39Fu : 0u);
+                         (a_config.enableResetObserver ? 0x39Fu : 0u) |
+                         (a_config.qualifyResource ? 0x3C00u : 0u);
             g_transaction = std::move(transaction);
             REX::INFO("[FERF] observer install status=INSTALLED siteMask={:03X}", g_siteMask);
             return true;

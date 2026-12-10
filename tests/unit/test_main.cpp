@@ -28,10 +28,14 @@ bool TestObserverAbi();
 bool TestTraceAndPatch();
 bool TestWin32HookInstaller();
 
+bool ReplayShadowInputs();
 bool ExportTraceFixtures(const char* path);
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--replay-shadow") {
+        return ReplayShadowInputs() ? 0 : 1;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--export-trace-fixtures") {
         return ExportTraceFixtures(argv[2]) ? 0 : 1;
     }

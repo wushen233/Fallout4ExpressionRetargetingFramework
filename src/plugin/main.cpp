@@ -63,6 +63,11 @@ namespace
                 REX::ERROR("[FERF] native snapshot caller fingerprints differ");
                 return true;
             }
+            if (config.qualifyResource && (!config.enableDispatcherHook || !config.enableResetObserver ||
+                !config.enableCapture || !ferf::runtime::VerifyQualificationSites(base))) {
+                REX::ERROR("[FERF] resource qualification prerequisites differ");
+                return true;
+            }
             if (!ferf::diagnostics::InstallObservers(profile, base, config, reason)) {
                 REX::ERROR("[FERF] isolated observer installation failed: {}. Exiting test process.", reason);
                 TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);

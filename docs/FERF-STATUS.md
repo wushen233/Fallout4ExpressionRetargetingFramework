@@ -4,10 +4,9 @@
 
 FERF-02 — Native reset contract and record-batch injection validation.
 
-FERF-03A builds on the [accepted OG observer install and execution](https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/3#issuecomment-7589370451).
-G5-L2 remains PARTIAL for 0.2.3. FERF 0.2.4 adds short whole-scope capture,
-synchronous native argument snapshots and strict witness analysis. The 0.2.4
-live result is pending. See [FERF-03A evidence and experiment](FERF-03A.md).
+FERF-03A live capture PASS on observed OG FeatureCommit updates.
+FERF-03B adds opt-in OG resource and packed basis qualification, with the
+native proxy execution gate still closed. See [FERF-03B](FERF-03B.md).
 
 ## Repository
 
@@ -20,7 +19,7 @@ live result is pending. See [FERF-03A evidence and experiment](FERF-03A.md).
 - Stack: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/stack/4`
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
-The current handoff commit is the exact PR head for the 0.2.4 candidate.
+The current handoff commit is the exact PR head for the 0.2.5 candidate.
 
 ## Completed
 

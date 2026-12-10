@@ -212,6 +212,32 @@ namespace ferf::runtime
             matches(0x685E30, singleSetup) && matches(0x685E8B, singleArgs);
     }
 
+    bool VerifyQualificationSites(std::uintptr_t moduleBase) noexcept
+    {
+        struct Fingerprint { std::uintptr_t rva; std::size_t extent; std::uint64_t expected; };
+        constexpr Fingerprint regions[]{
+            {0x1BC3650, 0x1B7, 0xFD480E3698EF9824ull},
+            {0x1BC40C0, 0x2F9, 0x2DB3E70B582F8B40ull},
+            {0x683C90, 0x170, 0x56E106C9130835A7ull},
+            {0x682290, 0x38, 0x483026B38F329DCFull}
+        };
+        for (const auto& region : regions) {
+            const auto address = moduleBase + region.rva;
+            if (!IsReadable(address, region.extent)) {
+                return false;
+            }
+            auto hash = std::uint64_t{0xCBF29CE484222325ull};
+            const auto* bytes = reinterpret_cast<const unsigned char*>(address);
+            for (std::size_t index = 0; index < region.extent; ++index) {
+                hash = (hash ^ bytes[index]) * 0x100000001B3ull;
+            }
+            if (hash != region.expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool VerifyImage(
         const Profile& a_profile,
         std::uintptr_t a_moduleBase,

@@ -17,6 +17,7 @@ namespace ferf::diagnostics
         bool captureOnSave = false;
         unsigned captureDurationMs = 500;
         std::uintptr_t captureGeometry = 0;
+        bool qualifyResource = false;
         bool valid = true;
     };
 

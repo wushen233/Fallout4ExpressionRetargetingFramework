@@ -37,6 +37,9 @@ def test_cpp_export_to_analyzer(traces):
     assert result["correlatedHeadParts"] == 2
     assert result["unknownHeadPartCalls"] == 0
     assert len(result["strictWitnesses"]) == 2
+    assert len(result["resourceWitnesses"]) == 2
+    assert all(row["basisFirstVertexMatches"] and row["nonnullEvaluatorAuxSlots"] == 1
+               for row in result["resourceWitnesses"])
     assert result["tokenLocalOmittedChannels"] == {17: 1}
     assert result["qualifiedDispatchSamples"][1]["channels"] == {2: 0.5}
 
@@ -96,3 +99,12 @@ def test_snapshot_failures_and_explicit_zero(traces):
     sample, = result["qualifiedDispatchSamples"]
     assert sample["channels"] == {2: 0.0}
     assert sample["semantics"] == "single_local"
+
+
+def test_cpp_sparse_shadow_replay():
+    executable = os.getenv("FERF_TEST_EXE")
+    if not executable:
+        pytest.skip("set FERF_TEST_EXE to the built C++ test runner")
+    result = subprocess.run([executable, "--replay-shadow"], input="2 2 0.25 17 0.5\n1 17 0.5\n1 2 0\n0\n",
+                            text=True, capture_output=True, check=True)
+    assert result.stdout.split() == ["4", "1", "2", "1"]

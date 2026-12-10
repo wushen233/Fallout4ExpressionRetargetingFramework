@@ -22,6 +22,10 @@ SITE_NAMES = {
     7: "AnimationUpdate",
     8: "ForceResetUpdate",
     9: "ResolveHeadPart",
+    10: "GeometryEvaluator",
+    11: "BasisX",
+    12: "BasisY",
+    13: "BasisZ",
 }
 
 
@@ -180,6 +184,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     correlated_parts = 0
     unknown_parts = 0
     strict_witnesses = []
+    resource_witnesses = []
     qualified_dispatches = []
     snapshot_statuses = Counter()
     previous_channels = {}
@@ -307,6 +312,30 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                     "scope": scope, "thread": root.thread, "headPart": part, "geometry": shape,
                     "reset": reset_call.event_id, "commit": commit.event_id, "batch": batch_call.event_id,
                 })
+                resolver = events[part][1]
+                evaluators = [row for row in children[batch_call.event_id] if row.site == 10]
+                packed = {
+                    SITE_NAMES[row.site]: {
+                        "expected": int(events[row.event_id][1].shape),
+                        "actual": int(events[row.event_id][1].geometry),
+                        "count": row.count,
+                    }
+                    for row in children[commit.event_id]
+                    if row.site in (11, 12, 13) and events[row.event_id][1].flag == 1
+                }
+                if resolver.morph_data == batch_call.morph_data != "0" and len(evaluators) == 1:
+                    evaluator = evaluators[0]
+                    if evaluator.dispatch_geometry == shape:
+                        resource_witnesses.append({
+                            "scope": scope, "part": part, "geometry": shape,
+                            "morphData": resolver.morph_data, "recordCount": evaluator.count,
+                            "hasEvaluatorAuxArray": evaluator.auxiliary != "0",
+                            "nonnullEvaluatorAuxSlots": int(evaluator.shape) if evaluator.flag == 1 else None,
+                            "basisFirstVertex": packed,
+                            "basisFirstVertexMatches": len(packed) == 3 and all(
+                                axis["expected"] == axis["actual"] for axis in packed.values()
+                            ),
+                        })
         reset = bool(siblings & {0, 1})
         batch = 4 in siblings
         reset_batch_scopes += reset and batch
@@ -322,6 +351,8 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
+        if row.site in (10, 11, 12, 13):
+            continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
             if row.geometry != "0":
@@ -345,6 +376,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "incompleteEventIds": sorted(invalid_events),
         "captureLoss": unbounded_loss or bool(overwritten) or bool(summary.get("lost_scopes", 0)),
         "strictWitnesses": strict_witnesses,
+        "resourceWitnesses": resource_witnesses,
         "qualifiedDispatchSamples": qualified_dispatches,
         "snapshotStatusCounts": dict(sorted(snapshot_statuses.items())),
         "tokenLocalOmittedChannels": dict(sorted(omitted_channels.items())),

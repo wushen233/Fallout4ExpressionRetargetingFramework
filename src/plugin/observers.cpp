@@ -2,6 +2,7 @@
 
 #include "observers.h"
 #include "ferf/native_snapshot.h"
+#include "ferf/packed_basis.h"
 
 namespace ferf::diagnostics
 {
@@ -9,6 +10,72 @@ namespace ferf::diagnostics
     {
         Capture g_capture;
         bool g_captureWeights = false;
+
+        using EvaluatorFn = void (*)(std::uint32_t, const void*, const void*, const float*, void*);
+        using BasisWriterFn = void* (*)(void*, std::size_t, const void*, std::size_t, std::size_t);
+        EvaluatorFn g_evaluator = nullptr;
+        BasisWriterFn g_basisWriter = nullptr;
+
+        void OnEvaluator(std::uint32_t count, const void* records, const void* auxiliary,
+                         const float* weights, void* geometry) noexcept
+        {
+            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::GeometryEvaluator,
+                .base = reinterpret_cast<std::uintptr_t>(weights),
+                .resourceArgument = reinterpret_cast<std::uintptr_t>(records),
+                .auxiliary = reinterpret_cast<std::uintptr_t>(auxiliary),
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry), .count = count };
+            g_capture.Observe(event, [&] { g_evaluator(count, records, auxiliary, weights, geometry); },
+                [&](TraceEvent& entry) {
+                    // The audited caller initializes one pointer slot per input.
+                    // Each resolved record consumes at most one slot from that prefix.
+                    if (!auxiliary || count == 0 || count > kNativeChannelCount) {
+                        return;
+                    }
+                    const auto* slots = static_cast<const std::uintptr_t*>(auxiliary);
+                    for (std::uint32_t index = 0; index < count; ++index) {
+                        entry.shape += slots[index] != 0;
+                    }
+                    entry.flag = 1;
+                });
+        }
+
+        template<Site site>
+        void* OnBasisWriter(void* destination, std::size_t destinationStride, const void* source,
+                            std::size_t sourceStride, std::size_t count) noexcept
+        {
+            void* result = nullptr;
+            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
+                .base = reinterpret_cast<std::uintptr_t>(source),
+                .resourceArgument = destinationStride,
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(destination),
+                .count = static_cast<std::uint32_t>(count) };
+            bool sampled = false;
+            std::uint16_t expected = 0;
+            g_capture.Observe(event, [&] {
+                result = g_basisWriter(destination, destinationStride, source, sourceStride, count);
+            }, [&](TraceEvent&) {
+                if (!source || !destination || count == 0 || count > UINT16_MAX ||
+                    sourceStride != 12 || destinationStride < 8 || destinationStride > 60 ||
+                    destinationStride % 4 != 0) {
+                    return;
+                }
+                float sample = 0;
+                std::memcpy(&sample, source, sizeof(sample));
+                if (std::isfinite(sample)) {
+                    expected = PackOgBasis(sample);
+                    sampled = true;
+                }
+            }, [&](TraceEvent& exit) {
+                if (sampled) {
+                    std::uint16_t actual = 0;
+                    std::memcpy(&actual, destination, sizeof(actual));
+                    exit.flag = 1;
+                    exit.shape = expected;
+                    exit.geometry = actual;
+                }
+            });
+            return result;
+        }
 
         void Snapshot(TraceEvent& event, const std::uint32_t* indices, const float* weights) noexcept
         {
@@ -29,7 +96,10 @@ namespace ferf::diagnostics
             void* result = nullptr;
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
                 .shape = reinterpret_cast<std::uintptr_t>(shape) };
-            g_capture.Observe(event, [&] { result = g_resolveHeadPart(shape); });
+            g_capture.Observe(event, [&] { result = g_resolveHeadPart(shape); },
+                [](TraceEvent&) {}, [&](TraceEvent& exit) {
+                    exit.morphData = reinterpret_cast<std::uintptr_t>(result);
+                });
             return result;
         }
 
@@ -146,6 +216,8 @@ namespace ferf::diagnostics
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile) noexcept
     {
+        g_evaluator = reinterpret_cast<EvaluatorFn>(a_moduleBase + 0x682290);
+        g_basisWriter = reinterpret_cast<BasisWriterFn>(a_moduleBase + 0x1BC40C0);
         g_resolveHeadPart = reinterpret_cast<ResolveHeadPartFn>(a_moduleBase + a_profile.resolveHeadPartRva);
         g_update = reinterpret_cast<UpdateFn>(a_moduleBase + a_profile.updateRva);
         g_resetHelper = reinterpret_cast<ResetHelperFn>(
@@ -165,7 +237,7 @@ namespace ferf::diagnostics
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile,
         bool a_includeDispatcher,
-        bool a_includeReset)
+        bool a_includeReset, bool qualification)
     {
         std::vector<hook::CallSiteSpec> sites;
         if (a_includeDispatcher) {
@@ -221,6 +293,16 @@ namespace ferf::diagnostics
                 .target = a_moduleBase + a_profile.headBatchWrapperRva,
                 .detour = reinterpret_cast<void*>(&OnHeadBatch)
             });
+        }
+        if (qualification) {
+            sites.push_back({a_moduleBase + 0x683DFB, a_moduleBase + 0x682290,
+                reinterpret_cast<void*>(&OnEvaluator)});
+            sites.push_back({a_moduleBase + 0x1BC3708, a_moduleBase + 0x1BC40C0,
+                reinterpret_cast<void*>(&OnBasisWriter<Site::BasisX>)});
+            sites.push_back({a_moduleBase + 0x1BC372B, a_moduleBase + 0x1BC40C0,
+                reinterpret_cast<void*>(&OnBasisWriter<Site::BasisY>)});
+            sites.push_back({a_moduleBase + 0x1BC374E, a_moduleBase + 0x1BC40C0,
+                reinterpret_cast<void*>(&OnBasisWriter<Site::BasisZ>)});
         }
         return sites;
     }

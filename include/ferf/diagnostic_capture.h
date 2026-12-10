@@ -16,7 +16,7 @@ namespace ferf::diagnostics
     enum class Site : std::uint8_t
     {
         ResetCall1, ResetCall2, NormalCommit, FeatureCommit,
-        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart
+        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart, GeometryEvaluator, BasisX, BasisY, BasisZ
     };
 
     enum class SnapshotStatus : std::uint8_t
@@ -100,8 +100,9 @@ namespace ferf::diagnostics
             }
         }
 
-        template<class Original, class Enrich = void (*)(TraceEvent&)>
-        void Observe(TraceEvent event, Original&& original, Enrich enrich = +[](TraceEvent&) {})
+        template<class Original, class Enrich = void (*)(TraceEvent&), class Finish = void (*)(TraceEvent&)>
+        void Observe(TraceEvent event, Original&& original, Enrich enrich = +[](TraceEvent&) {},
+                     Finish finish = +[](TraceEvent&) {})
         {
             const auto epoch = CurrentEpoch();
             if (epoch == 0 || (_frame && (_frame->owner != this || _frame->epoch != epoch))) {
@@ -153,6 +154,7 @@ namespace ferf::diagnostics
             event.nativeSnapshot = false;
             event.nativeCount = 0;
             event.snapshotStatus = SnapshotStatus::Disabled;
+            finish(event);
             Append(event);
             if (!parent) {
                 Publish(epoch);

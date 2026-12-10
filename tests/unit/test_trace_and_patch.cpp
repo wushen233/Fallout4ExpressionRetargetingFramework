@@ -126,14 +126,28 @@ bool ExportTraceFixtures(const char* path)
     capture.Observe({.thread = 7, .site = Site::AnimationUpdate, .node = 12}, [&] {
         for (int part = 0; part < 2; ++part) {
             // The deliberately reused shape token must not merge iterations.
-            capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [] {});
+            capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [] {},
+                [](TraceEvent&) {}, [](TraceEvent& exit) { exit.morphData = 123; });
             capture.Observe({.thread = 7, .site = Site::ResetCall1, .shape = 42}, [&] {
-                capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 42}, [] {});
+                capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 42}, [&] {
+                    for (const auto site : {Site::BasisX, Site::BasisY, Site::BasisZ}) {
+                        capture.Observe({.thread = 7, .site = site, .count = 4}, [] {},
+                            [](TraceEvent&) {}, [](TraceEvent& exit) {
+                                exit.flag = 1;
+                                exit.shape = 0x3C00;
+                                exit.geometry = 0x3C00;
+                            });
+                    }
+                });
             });
             capture.Observe({.thread = 7, .site = Site::HeadBatch, .node = 12}, [&] {
-                TraceEvent event{.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 42,
+                TraceEvent event{.thread = 7, .site = Site::BatchDispatch, .morphData = 123, .dispatchGeometry = 42,
                     .count = part == 0 ? 2u : 1u};
-                capture.Observe(event, [] {}, snapshot);
+                capture.Observe(event, [&] {
+                    capture.Observe({.thread = 7, .site = Site::GeometryEvaluator,
+                        .shape = 1, .auxiliary = 90, .dispatchGeometry = 42,
+                        .count = 2, .flag = 1}, [] {});
+                }, snapshot);
             });
         }
     });
