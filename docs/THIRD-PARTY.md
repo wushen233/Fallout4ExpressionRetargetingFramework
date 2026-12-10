@@ -17,9 +17,17 @@ rights to reference-project code or game assets.
 ## External dependencies
 
 CommonLibF4 and the F4SE SDK are not vendored in this repository. Local builds
-use the Owner's locked workspace profiles. GitHub Actions builds only the
-runtime-independent core and does not download or package F4SE, CommonLibF4, or
-game binaries.
+use the Owner's locked workspace profiles. A separate Windows compile-only CI
+job now obtains the upstream CommonLibF4 source at a pinned revision and
+initializes its recursive submodules; no source is vendored in FERF. See
+`tools/build/compile-upstream.ps1` for exact revisions.
+
+Upstream CommonLibF4 declares GPL-3.0-or-later with a Modding Exception and
+a GPL-3.0 Linking Exception (with Corresponding Source). FERF has not yet
+declared a license. Do not publish the linked DLL as a public CI artifact
+or release until the owner makes an explicit license decision and the
+corresponding-source and third-party requirements are addressed. The compile
+job does not download any game binary or model asset.
 
 ## Game material
 

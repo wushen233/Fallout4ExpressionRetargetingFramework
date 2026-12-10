@@ -31,12 +31,21 @@ target("ferf_tests")
     set_group("FERF")
 
 if has_config("ferf_build_plugin") then
-    local workspace_root = os.getenv("FO4_WORKSPACE_ROOT")
-    if not workspace_root or workspace_root == "" then
-        error("FO4_WORKSPACE_ROOT is required for the FERF plugin build")
+    local commonlibf4_path = os.getenv("FERF_COMMONLIBF4_ROOT")
+    if commonlibf4_path and commonlibf4_path ~= "" then
+        -- Standalone compile check against an explicitly selected upstream clone.
+        commonlibf4_path = path.absolute(commonlibf4_path)
+        if not os.isfile(path.join(commonlibf4_path, "xmake.lua")) then
+            error("FERF_COMMONLIBF4_ROOT must point to a recursive CommonLibF4 checkout")
+        end
+    else
+        local workspace_root = os.getenv("FO4_WORKSPACE_ROOT")
+        if not workspace_root or workspace_root == "" then
+            error("FO4_WORKSPACE_ROOT or FERF_COMMONLIBF4_ROOT is required for the FERF plugin build")
+        end
+        includes(path.join(workspace_root, "shared", "xmake", "commonlibf4.lua"))
+        commonlibf4_path = resolve_commonlib4(os.scriptdir())
     end
-    includes(path.join(workspace_root, "shared", "xmake", "commonlibf4.lua"))
-    local commonlibf4_path = resolve_commonlib4(os.scriptdir())
     includes(commonlibf4_path)
 
     target("FERF")

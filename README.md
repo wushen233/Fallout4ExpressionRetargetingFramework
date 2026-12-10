@@ -81,13 +81,26 @@ xmake build -y ferf_core
 xmake run ferf_tests
 ```
 
-The F4SE plugin target is built only in a local FO4 workspace that provides the
+The F4SE plugin can be built in a local FO4 workspace that provides the
 locked CommonLibF4 profile:
 
 ```powershell
 xmake f -y -m releasedbg --ferf_build_plugin=y
 xmake build -y FERF
 ```
+
+A separate Windows compile-only CI job uses the pinned Dear-Modding-FO4
+upstream checkout (including recursive submodules). To reproduce that
+configuration in a clean checkout using PowerShell 7:
+
+```powershell
+./tools/build/compile-upstream.ps1
+```
+
+This path uses `FERF_COMMONLIBF4_ROOT` rather than the local workspace
+resolver. It does not replace the owner's local dependency profile or establish
+runtime compatibility. No public linked DLL artifact or release is published
+until the license decision and corresponding-source obligations are resolved.
 
 The diagnostic dispatcher hook is disabled by default. Its only configuration
 file is `Data/F4SE/Plugins/FERF/FERF.ini`; enabling it without an isolated test

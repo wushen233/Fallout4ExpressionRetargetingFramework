@@ -1,0 +1,37 @@
+name: plugin-compile
+
+on:
+  push:
+    branches: [feature/ferf-02-native-record-poc]
+    paths:
+      - ".github/workflows/plugin-compile.yml"
+      - "config/**"
+      - "include/**"
+      - "src/**"
+      - "xmake.lua"
+      - "tools/build/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-plugin:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.1
+
+      - name: Compile FERF with pinned upstream
+        shell: pwsh
+        run: ./tools/build/compile-upstream.ps1
+
+      # No public binary artifact or release while FERF licensing is unresolved.
+      # The runner-local DLL is used only for compile/link and identity checks.
