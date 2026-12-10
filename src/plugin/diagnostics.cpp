@@ -5,6 +5,7 @@
 #include "observers.h"
 
 #include <memory>
+#include <cwchar>
 #include <sstream>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -49,9 +50,18 @@ namespace ferf::diagnostics
                 }
                 return;
             }
-            if (type == F4SE::MessagingInterface::kPostLoadGame && g_config.enableCapture &&
-                g_config.captureOnLoad && a_message->dataLen == 1 && a_message->data && !g_capturing) {
-                GetCapture().Start();
+            const bool loaded = type == F4SE::MessagingInterface::kPostLoadGame &&
+                g_config.captureOnLoad && a_message->dataLen == 1 && a_message->data;
+            const bool saved = type == F4SE::MessagingInterface::kPostSaveGame && g_config.captureOnSave;
+            if ((loaded || saved) && g_config.enableCapture && !g_capturing) {
+                const auto policy = LoadConfig();
+                if (!policy.valid) {
+                    REX::ERROR("[FERF] invalid CaptureGeometry; capture skipped");
+                    return;
+                }
+                g_config.captureDurationMs = policy.captureDurationMs;
+                g_config.captureGeometry = policy.captureGeometry;
+                GetCapture().Start({std::chrono::milliseconds(g_config.captureDurationMs), g_config.captureGeometry});
                 g_capturing = true;
                 REX::INFO("[FERF] runtime capture started");
             }
@@ -65,12 +75,24 @@ namespace ferf::diagnostics
         if (error) {
             return {};
         }
+        wchar_t geometry[32]{};
+        const auto length = GetPrivateProfileStringW(L"Diagnostics", L"CaptureGeometry", L"0",
+            geometry, std::size(geometry), path.c_str());
+        wchar_t* end = nullptr;
+        errno = 0;
+        const auto token = std::wcstoull(geometry, &end, 0);
+        const bool valid = length < std::size(geometry) - 1 && geometry[0] != L'-' &&
+            end != geometry && *end == L'\0' && errno == 0;
         return {
             GetPrivateProfileIntW(L"Diagnostics", L"EnableDispatcherHook", 0, path.c_str()) == 1,
             GetPrivateProfileIntW(L"Diagnostics", L"EnableResetObserver", 0, path.c_str()) == 1,
             GetPrivateProfileIntW(L"Diagnostics", L"EnableCapture", 0, path.c_str()) == 1,
             GetPrivateProfileIntW(L"Diagnostics", L"CaptureWeights", 0, path.c_str()) == 1,
-            GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnLoad", 1, path.c_str()) == 1
+            GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnLoad", 1, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnSave", 0, path.c_str()) == 1,
+            std::clamp(GetPrivateProfileIntW(L"Diagnostics", L"CaptureDurationMs", 500, path.c_str()), 1u, 5000u),
+            token,
+            valid
         };
     }
 
@@ -88,6 +110,7 @@ namespace ferf::diagnostics
             return false;
         }
 
+        ConfigureNativeSnapshots(a_config.captureWeights);
         InstallObserverPointers(a_moduleBase, a_profile);
         const auto sites = ObserverSites(
             a_moduleBase,
@@ -150,7 +173,7 @@ namespace ferf::diagnostics
             return false;
         }
         std::ostringstream wire;
-        DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+        Capture::Snapshot snapshot{};
         std::uint64_t epoch = 0;
         if (!GetCapture().TryExport(wire, snapshot, &epoch)) {
             return false;
@@ -188,7 +211,7 @@ namespace ferf::diagnostics
                  << '.' << ferf::kVersionPatch << "\",\n"
                  << "  \"runtime\": \"" << F4SE::GetRuntimeVersion().string() << "\",\n"
                  << "  \"captureMode\": \"runtime\",\n"
-                 << "  \"schema\": 2,\n"
+                 << "  \"schema\": 3,\n"
                  << "  \"captureId\": \"" << idPath.string() << "\",\n"
                  << "  \"captureEpoch\": " << epoch << ",\n"
                  << "  \"csv\": \"" << csvPath.filename().string() << "\",\n"
@@ -198,7 +221,13 @@ namespace ferf::diagnostics
                  << "  \"eventCount\": " << snapshot.count << ",\n"
                  << "  \"published\": " << snapshot.published << ",\n"
                  << "  \"dropped\": " << snapshot.dropped << ",\n"
-                 << "  \"overwritten\": " << snapshot.overwritten << "\n"
+                 << "  \"overwritten\": " << snapshot.overwritten << ",\n"
+                 << "  \"lostScopes\": " << snapshot.lostScopes << ",\n"
+                 << "  \"filteredEvents\": " << snapshot.filteredEvents << ",\n"
+                 << "  \"capacityOmittedEvents\": " << snapshot.capacityOmittedEvents << ",\n"
+                 << "  \"full\": " << (snapshot.full ? "true" : "false") << ",\n"
+                 << "  \"durationMs\": " << g_config.captureDurationMs << ",\n"
+                 << "  \"geometryFilter\": \"" << g_config.captureGeometry << "\"\n"
                  << "}\n";
         manifest.close();
         if (!manifest) {

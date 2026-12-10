@@ -9,6 +9,7 @@
 
 namespace ferf::diagnostics
 {
+    void ConfigureNativeSnapshots(bool enabled) noexcept;
     [[nodiscard]] Capture& GetCapture() noexcept;
     void InstallObserverPointers(
         std::uintptr_t a_moduleBase,

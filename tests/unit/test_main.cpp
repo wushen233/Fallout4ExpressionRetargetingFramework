@@ -266,6 +266,31 @@ int main(int argc, char** argv)
     FERF_CHECK(planner.LastPlan().size() == 2);
     FERF_CHECK(planner.LastPlan()[0].recordAddress == 0x70001000);
 
+    ferf::Graph mouthOpen;
+    FERF_CHECK(mouthOpen.AddMapping({.sourceChannel = 2, .targetMorph = "FERF_Test_Mouth_Open"}));
+    std::array<float, ferf::kNativeChannelCount> playback{};
+    for (const float jawOpen : {0.75F, 0.25F, 0.0F}) {
+        playback[2] = jawOpen;
+        const auto proxyCount = mouthOpen.Evaluate(playback, output);
+        FERF_CHECK(proxyCount == (jawOpen == 0.0F ? 0u : 1u));
+        const auto proxy = std::span(output).first(proxyCount);
+        FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+            {}, nativeContributions, proxy, planOutput) == ferf::PlanError::None);
+        const auto plan = planner.LastPlan();
+        FERF_CHECK(plan.size() == nativeContributions.size() + proxyCount);
+        FERF_CHECK(plan[0].recordAddress == nativeContributions[0].recordAddress &&
+            plan[0].weight == nativeContributions[0].weight &&
+            plan[1].recordAddress == nativeContributions[1].recordAddress &&
+            plan[1].weight == nativeContributions[1].weight);
+        if (!proxy.empty()) {
+            FERF_CHECK(plan.back().proxy && plan.back().recordAddress == 0x70001000 &&
+                plan.back().weight == jawOpen);
+        }
+        FERF_CHECK(planner.Build(morphCatalog, resource, domain, ferf::PlanMode::Additive,
+            {}, {}, proxy, planOutput) == ferf::PlanError::None);
+        FERF_CHECK(planner.LastPlan().size() == proxyCount);
+    }
+
     auto stale = resource;
     ++stale.generation;
     FERF_CHECK(planner.Build(morphCatalog, stale, domain, ferf::PlanMode::Additive,

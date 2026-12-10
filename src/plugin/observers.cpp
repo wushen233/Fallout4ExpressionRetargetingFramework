@@ -1,12 +1,24 @@
 #include "pch.h"
 
 #include "observers.h"
+#include "ferf/native_snapshot.h"
 
 namespace ferf::diagnostics
 {
     namespace
     {
         Capture g_capture;
+        bool g_captureWeights = false;
+
+        void Snapshot(TraceEvent& event, const std::uint32_t* indices, const float* weights) noexcept
+        {
+            if (g_captureWeights) {
+                ULONG_PTR low = 0;
+                ULONG_PTR high = 0;
+                GetCurrentThreadStackLimits(&low, &high);
+                CopyNativeSnapshot(event, indices, weights, low, high);
+            }
+        }
         using UpdateFn = void (*)(void*, std::uint8_t);
         UpdateFn g_update = nullptr;
         using ResolveHeadPartFn = void* (*)(void*);
@@ -104,7 +116,7 @@ namespace ferf::diagnostics
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
             g_capture.Observe(event, [&] {
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
-            });
+            }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }
 
         void OnSingleDispatch(
@@ -119,9 +131,11 @@ namespace ferf::diagnostics
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
             g_capture.Observe(event, [&] {
                 g_singleDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
-            });
+            }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }
     }
+
+    void ConfigureNativeSnapshots(bool enabled) noexcept { g_captureWeights = enabled; }
 
     Capture& GetCapture() noexcept
     {

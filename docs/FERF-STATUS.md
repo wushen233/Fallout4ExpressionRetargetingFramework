@@ -4,10 +4,10 @@
 
 FERF-02 — Native reset contract and record-batch injection validation.
 
-FERF-02R2A corrects the trace and Windows installer in the 0.2.3
-candidate. G5-L0 passed on OG with 0.2.1. The 0.2.3 default-off pass and
-G5-L1/L2 remain NOT RUN. See the [correction review](FERF-02R2A-REVIEW.md)
-and [isolated OG steps](FERF-02R2A-G5.md).
+FERF-03A builds on the [accepted OG observer install and execution](https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/3#issuecomment-7589370451).
+G5-L2 remains PARTIAL for 0.2.3. FERF 0.2.4 adds short whole-scope capture,
+synchronous native argument snapshots and strict witness analysis. The 0.2.4
+live result is pending. See [FERF-03A evidence and experiment](FERF-03A.md).
 
 ## Repository
 
@@ -20,7 +20,7 @@ and [isolated OG steps](FERF-02R2A-G5.md).
 - Stack: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/stack/4`
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
-The current handoff commit is the exact PR head for the 0.2.3 candidate.
+The current handoff commit is the exact PR head for the 0.2.4 candidate.
 
 ## Completed
 

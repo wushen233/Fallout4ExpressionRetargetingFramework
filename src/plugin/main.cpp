@@ -51,12 +51,16 @@ namespace
 
         const auto config = ferf::diagnostics::LoadConfig();
         if (config.enableDispatcherHook || config.enableResetObserver) {
-            if (config.captureWeights) {
-                REX::ERROR("[FERF] CaptureWeights is unsupported by the experimental observer");
+            if (!config.valid || (config.captureWeights && (!config.enableDispatcherHook || !config.enableCapture))) {
+                REX::ERROR("[FERF] invalid capture configuration");
                 return true;
             }
             if (runtime != F4SE::RUNTIME_1_10_163) {
                 REX::ERROR("[FERF] the isolated observer experiment requires OG 1.10.163");
+                return true;
+            }
+            if (config.captureWeights && !ferf::runtime::VerifyWeightCallers(base)) {
+                REX::ERROR("[FERF] native snapshot caller fingerprints differ");
                 return true;
             }
             if (!ferf::diagnostics::InstallObservers(profile, base, config, reason)) {

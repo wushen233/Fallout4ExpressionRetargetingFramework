@@ -14,6 +14,10 @@ namespace ferf::diagnostics
         bool enableCapture = false;
         bool captureWeights = false;
         bool captureOnLoad = true;
+        bool captureOnSave = false;
+        unsigned captureDurationMs = 500;
+        std::uintptr_t captureGeometry = 0;
+        bool valid = true;
     };
 
     [[nodiscard]] Config LoadConfig();

@@ -1,4 +1,5 @@
 #include "ferf/diagnostic_capture.h"
+#include "ferf/native_snapshot.h"
 #include "ferf/patch_transaction.h"
 
 #include <sstream>
@@ -91,7 +92,7 @@ bool TestTraceAndPatch()
     capture.Observe({.thread = 1, .site = Site::SingleDispatch}, [] {});
     capture.Stop();
     std::ostringstream output;
-    ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+    Capture::Snapshot snapshot{};
     std::uint64_t epoch = 0;
     return capture.TryExport(output, snapshot, &epoch) &&
            snapshot.count == 2 && snapshot.dropped == 0 && epoch == 2;
@@ -104,7 +105,7 @@ bool ExportTraceFixtures(const char* path)
     const auto exportWindow = [&](const std::string& filename) {
         capture.Stop();
         std::ofstream output(filename);
-        ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+        Capture::Snapshot snapshot{};
         return capture.TryExport(output, snapshot);
     };
     capture.Start();
@@ -112,26 +113,79 @@ bool ExportTraceFixtures(const char* path)
         return false;
     }
     capture.Start();
+    struct NativeStack
+    {
+        std::uint32_t indices[56] = {2, 17};
+        float weights[54] = {0.5F, 0.25F};
+    } native;
+    const auto low = reinterpret_cast<std::uintptr_t>(&native);
+    const auto high = low + sizeof(native);
+    const auto snapshot = [&](TraceEvent& event) {
+        CopyNativeSnapshot(event, native.indices, native.weights, low, high);
+    };
     capture.Observe({.thread = 7, .site = Site::AnimationUpdate, .node = 12}, [&] {
         for (int part = 0; part < 2; ++part) {
             // The deliberately reused shape token must not merge iterations.
             capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [] {});
             capture.Observe({.thread = 7, .site = Site::ResetCall1, .shape = 42}, [&] {
-                capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 84}, [] {});
+                capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 42}, [] {});
             });
             capture.Observe({.thread = 7, .site = Site::HeadBatch, .node = 12}, [&] {
-                TraceEvent event{.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 126,
-                    .nativeCount = 2, .nativeSnapshot = true, .indices = {1, 2}, .weights = {0.5F, 0.25F}};
-                capture.Observe(event, [] {});
+                TraceEvent event{.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 42,
+                    .count = part == 0 ? 2u : 1u};
+                capture.Observe(event, [] {}, snapshot);
             });
         }
     });
     if (!exportWindow(std::string(path) + ".events.csv")) {
         return false;
     }
-    capture.Start();
-    for (int call = 0; call < 600; ++call) {
+    capture.Start({std::chrono::seconds(5), 0, 5});
+    for (int call = 0; call < 4; ++call) {
         capture.Observe({.thread = 7, .site = Site::SingleDispatch}, [] {});
     }
-    return exportWindow(std::string(path) + ".wrapped.csv");
+    if (!exportWindow(std::string(path) + ".full.csv")) {
+        return false;
+    }
+
+    capture.Start({std::chrono::seconds(5), 42});
+    capture.Observe({.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 126}, [] {});
+    std::latch entered{1};
+    std::latch release{1};
+    std::thread worker([&] {
+        capture.Observe({.thread = 8, .site = Site::AnimationUpdate}, [&] {
+            entered.count_down();
+            release.wait();
+            for (std::size_t call = 0; call < Capture::kScopeCapacity; ++call) {
+                capture.Observe({.thread = 8, .site = Site::HeadBatch}, [] {});
+            }
+        });
+        capture.Observe({.thread = 8, .site = Site::BatchDispatch, .dispatchGeometry = 42}, [] {});
+    });
+    entered.wait();
+    capture.Observe({.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 42}, [] {});
+    release.count_down();
+    worker.join();
+    if (!exportWindow(std::string(path) + ".filtered.csv")) {
+        return false;
+    }
+
+    capture.Start();
+    const auto dispatch = [&](unsigned count) {
+        capture.Observe({.thread = 7, .site = Site::BatchDispatch, .count = count}, [] {}, snapshot);
+    };
+    dispatch(0);
+    dispatch(55);
+    native.indices[0] = 54;
+    dispatch(1);
+    native.indices[0] = 2;
+    native.weights[0] = std::numeric_limits<float>::infinity();
+    dispatch(1);
+    capture.Observe({.thread = 7, .site = Site::SingleDispatch, .count = 1}, [] {}, snapshot);
+    struct SingleStack { std::uint32_t index; std::uint32_t padding; float weight; } single{2, 0, 0.0F};
+    capture.Observe({.thread = 7, .site = Site::SingleDispatch, .count = 1}, [] {}, [&](TraceEvent& event) {
+        const auto begin = reinterpret_cast<std::uintptr_t>(&single);
+        CopyNativeSnapshot(event, &single.index, &single.weight, begin, begin + sizeof(single));
+    });
+    return exportWindow(std::string(path) + ".invalid.csv");
 }

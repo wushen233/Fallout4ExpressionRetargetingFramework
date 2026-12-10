@@ -43,6 +43,7 @@ namespace ferf::runtime
     };
 
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;
+    [[nodiscard]] bool VerifyWeightCallers(std::uintptr_t moduleBase) noexcept;
     [[nodiscard]] bool VerifyImage(
         const Profile& a_profile,
         std::uintptr_t a_moduleBase,

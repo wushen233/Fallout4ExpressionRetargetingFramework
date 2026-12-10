@@ -21,7 +21,7 @@ def traces(tmp_path_factory):
         pytest.skip("set FERF_TEST_EXE to the built C++ test runner")
     prefix = tmp_path_factory.mktemp("ferf") / "trace"
     subprocess.run([executable, "--export-trace-fixtures", str(prefix)], check=True)
-    return {variant: load_rows(Path(f"{prefix}.{variant}.csv")) for variant in ("empty", "events", "wrapped")}
+    return {variant: load_rows(Path(f"{prefix}.{variant}.csv")) for variant in ("empty", "events", "full", "filtered", "invalid")}
 
 
 def test_cpp_export_to_analyzer(traces):
@@ -30,15 +30,18 @@ def test_cpp_export_to_analyzer(traces):
     assert meta["capture_epoch"] == 1
     meta, rows = traces["events"]
     assert meta["capture_epoch"] == 2
-    assert {(row.indices, row.weights) for row in rows if row.native_snapshot} == {("1|2", "0.5|0.25")}
+    assert {(row.indices, row.weights) for row in rows if row.native_snapshot} == {("2|17", "0.5|0.25"), ("2", "0.5")}
     assert {(row.indices, row.weights) for row in rows if not row.native_snapshot} == {("", "")}
     result = analyze(rows, meta)
     assert result["completeScopes"] == result["resetBatchScopes"] == 1
     assert result["correlatedHeadParts"] == 2
     assert result["unknownHeadPartCalls"] == 0
+    assert len(result["strictWitnesses"]) == 2
+    assert result["tokenLocalOmittedChannels"] == {17: 1}
+    assert result["qualifiedDispatchSamples"][1]["channels"] == {2: 0.5}
 
 
-@pytest.mark.parametrize("edit", ["cross_thread", "missing_root", "duplicate_id", "lost_pair", "wrong_epoch", "exit_first", "wrong_parent"])
+@pytest.mark.parametrize("edit", ["cross_thread", "missing_root", "duplicate_id", "lost_pair", "lost_pair_unreported", "wrong_epoch", "exit_first", "wrong_parent"])
 def test_adversarial_trace_integrity(traces, edit):
     metadata, original = traces["events"]
     meta, rows = dict(metadata), list(original)
@@ -50,11 +53,11 @@ def test_adversarial_trace_integrity(traces, edit):
         meta["published"] = len(rows)
     elif edit == "duplicate_id":
         rows[2] = replace(rows[2], event_id=rows[0].event_id)
-    elif edit == "lost_pair":
+    elif edit.startswith("lost_pair"):
         child = rows[1].event_id
         rows = [row for row in rows if row.event_id != child]
         rows = [replace(row, sequence=index) for index, row in enumerate(rows, 1)]
-        meta.update(published=len(rows), dropped=2)
+        meta.update(published=len(rows), dropped=2 if edit == "lost_pair" else 0)
     elif edit == "wrong_epoch":
         rows[-1] = replace(rows[-1], capture_epoch=3)
     elif edit == "exit_first":
@@ -69,9 +72,27 @@ def test_adversarial_trace_integrity(traces, edit):
     assert result["correlatedHeadParts"] == 0
 
 
-def test_wraparound(traces):
-    meta, rows = traces["wrapped"]
-    assert len(rows) == 1024 and meta["overwritten"] == 176
+def test_full_buffer_stops_at_a_scope_boundary(traces):
+    meta, rows = traces["full"]
+    assert len(rows) == 4 and meta["overwritten"] == 0 and meta["full"] == 1
+    assert meta["capacity_omitted_events"] == 2
+    assert analyze(rows, meta)["completeScopes"] == 2
+
+
+def test_atomic_scope_loss_and_filter_are_local(traces):
+    meta, rows = traces["filtered"]
+    assert meta["filtered_events"] == 2
+    assert meta["lost_scopes"] == 1
+    assert {row.thread for row in rows} == {7, 8}
     result = analyze(rows, meta)
     assert result["captureLoss"]
-    assert result["completeScopes"] == 512
+    assert result["completeScopes"] == 2
+
+
+def test_snapshot_failures_and_explicit_zero(traces):
+    meta, rows = traces["invalid"]
+    result = analyze(rows, meta)
+    assert result["snapshotStatusCounts"] == {1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1}
+    sample, = result["qualifiedDispatchSamples"]
+    assert sample["channels"] == {2: 0.0}
+    assert sample["semantics"] == "single_local"

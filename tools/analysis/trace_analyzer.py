@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,8 @@ class Row:
     node: str
     dispatch_geometry: str
     head_part: int
+    snapshot_status: int = 0
+    scope_size: int = 0
 
 
 def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
@@ -60,10 +63,12 @@ def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
         reader = csv.reader(stream)
         metadata = next(reader, [])
         keys = ("schema", "capture_epoch", "published", "dropped", "overwritten")
+        if metadata[:2] == ["schema", "3"]:
+            keys += ("lost_scopes", "filtered_events", "capacity_omitted_events", "full")
         if tuple(metadata[::2]) != keys or len(metadata) != 2 * len(keys):
             raise ValueError("missing FERF trace metadata")
         summary = {key: int(value) for key, value in zip(keys, metadata[1::2])}
-        if summary["schema"] != 2 or summary["capture_epoch"] <= 0 or min(summary.values()) < 0:
+        if summary["schema"] not in (2, 3) or summary["capture_epoch"] <= 0 or min(summary.values()) < 0:
             raise ValueError("unsupported FERF trace metadata")
         first = next(reader, [])
         expected = (
@@ -71,6 +76,8 @@ def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
             "shape,geometry,morph_data,base,resource_arg,aux,count,flag,native_snapshot,"
             "indices,weights,generation,buffer,capture_epoch,node,dispatch_geometry,head_part"
         ).split(",")
+        if summary["schema"] == 3:
+            expected.extend(("snapshot_status", "scope_size"))
         if first != expected:
             raise ValueError("unexpected FERF trace header")
         for values in reader:
@@ -105,6 +112,8 @@ def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
                     node=values[22],
                     dispatch_geometry=values[23],
                     head_part=int(values[24]),
+                    snapshot_status=int(values[25]) if summary['schema'] == 3 else 0,
+                    scope_size=int(values[26]) if summary['schema'] == 3 else 0,
                 )
             )
     return summary, rows
@@ -170,6 +179,13 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     reset_batch_scopes = 0
     correlated_parts = 0
     unknown_parts = 0
+    strict_witnesses = []
+    qualified_dispatches = []
+    snapshot_statuses = Counter()
+    previous_channels = {}
+    omitted_channels = Counter()
+    explicit_zero_transitions = Counter()
+    reset_parts_without_batch = 0
     for scope, scope_rows in scopes.items():
         root = scope_rows[0]
         valid = (
@@ -193,10 +209,52 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                 valid = False
                 break
 
+        if summary.get("schema") == 3 and (
+            root.sequence + len(scope_rows) - 1 != scope_rows[-1].sequence or
+            any(row.scope_size != len(scope_rows) for row in scope_rows)
+        ):
+            valid = False
         if not valid or stack:
             incomplete_scopes += 1
             continue
         complete_scopes += 1
+        if summary.get("schema") == 3:
+            for row in scope_rows:
+                if row.site not in (5, 6) or not row.enter:
+                    continue
+                snapshot_statuses[row.snapshot_status] += 1
+                if not row.native_snapshot:
+                    continue
+                try:
+                    indices = [int(value) for value in row.indices.split("|")]
+                    weights = [float(value) for value in row.weights.split("|")]
+                except ValueError:
+                    continue
+                if (
+                    row.snapshot_status != 1 or len(weights) != len(indices) or len(indices) != row.count or
+                    (row.site == 6 and row.count != 1) or not 1 <= row.count <= 54 or
+                    len(set(indices)) != len(indices) or
+                    any(not 0 <= index < 54 for index in indices) or
+                    not all(math.isfinite(value) for value in weights)
+                ):
+                    continue
+                qualified_dispatches.append({
+                    "scope": scope, "event": row.event_id, "site": SITE_NAMES[row.site],
+                    "geometry": row.dispatch_geometry, "morphData": row.morph_data,
+                    "headPart": row.head_part,
+                    "semantics": "filtered_batch" if row.site == 5 else "single_local",
+                    "channels": dict(zip(indices, weights)),
+                })
+                if row.site == 5:
+                    key = (row.thread, row.dispatch_geometry, row.morph_data)
+                    current = dict(zip(indices, weights))
+                    previous = previous_channels.get(key, {})
+                    omitted_channels.update(previous.keys() - current.keys())
+                    explicit_zero_transitions.update(
+                        index for index, value in current.items()
+                        if value == 0 and previous.get(index, 0) != 0
+                    )
+                    previous_channels[key] = current
         if root.site not in (7, 8):
             continue
         update_scopes += 1
@@ -219,11 +277,45 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                 else:
                     anchor[1].add(row.site)
         correlated_parts += sum(bool(sites & {0, 1}) and 4 in sites for _, sites in parts.values())
+        reset_parts_without_batch += sum(
+            bool(sites & {0, 1}) and 4 not in sites for _, sites in parts.values()
+        )
+        children = defaultdict(list)
+        for row in scope_rows:
+            if row.enter:
+                children[row.parent_invocation].append(row)
+        for part, (shape, _) in parts.items():
+            anchors = [
+                row for row in children[root.event_id]
+                if row.head_part == part and row.site in (0, 1, 4)
+            ]
+            if shape == "0" or len(anchors) != 2:
+                continue
+            reset_call, head_batch = anchors
+            if (
+                reset_call.site not in (0, 1) or reset_call.shape != shape or head_batch.site != 4 or
+                events[part][1].sequence >= reset_call.sequence or root.node == "0" or head_batch.node != root.node
+            ):
+                continue
+            commits = [row for row in children[reset_call.event_id] if row.site in (2, 3)]
+            batches = [row for row in children[head_batch.event_id] if row.site == 5]
+            if len(commits) != 1 or len(batches) != 1:
+                continue
+            commit, batch_call = commits[0], batches[0]
+            if commit.head_part == batch_call.head_part == part and commit.geometry == batch_call.dispatch_geometry == shape:
+                strict_witnesses.append({
+                    "scope": scope, "thread": root.thread, "headPart": part, "geometry": shape,
+                    "reset": reset_call.event_id, "commit": commit.event_id, "batch": batch_call.event_id,
+                })
         reset = bool(siblings & {0, 1})
         batch = 4 in siblings
         reset_batch_scopes += reset and batch
         reset_without_batch += reset and not batch
         batch_without_reset += batch and not reset
+
+    witness_batches = {entry["batch"] for entry in strict_witnesses}
+    for sample in qualified_dispatches:
+        sample["strictUpdateWitness"] = sample["event"] in witness_batches
 
     shape_to_geometry: dict[str, set[str]] = defaultdict(set)
     geometry_to_shape: dict[str, set[str]] = defaultdict(set)
@@ -251,7 +343,13 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "completeScopes": complete_scopes,
         "incompleteScopes": incomplete_scopes,
         "incompleteEventIds": sorted(invalid_events),
-        "captureLoss": unbounded_loss or bool(overwritten),
+        "captureLoss": unbounded_loss or bool(overwritten) or bool(summary.get("lost_scopes", 0)),
+        "strictWitnesses": strict_witnesses,
+        "qualifiedDispatchSamples": qualified_dispatches,
+        "snapshotStatusCounts": dict(sorted(snapshot_statuses.items())),
+        "tokenLocalOmittedChannels": dict(sorted(omitted_channels.items())),
+        "tokenLocalExplicitZeroTransitions": dict(sorted(explicit_zero_transitions.items())),
+        "resetPartsWithoutBatch": reset_parts_without_batch,
         "nativeUpdateScopes": update_scopes,
         "resetBatchScopes": reset_batch_scopes,
         "correlatedHeadParts": correlated_parts,
@@ -277,6 +375,7 @@ def main() -> None:
     parser.add_argument("trace", type=Path)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--catalog", type=Path)
     args = parser.parse_args()
     summary, rows = load_rows(args.trace)
     if args.manifest:
@@ -285,12 +384,32 @@ def main() -> None:
             manifest.get("csv") != args.trace.name or
             manifest.get("installStatus") != "INSTALLED" or
             not manifest.get("installedSiteMask") or
+            (summary["schema"] == 3 and any(
+                manifest.get(key) != summary[wire] for key, wire in (
+                    ("lostScopes", "lost_scopes"), ("filteredEvents", "filtered_events"),
+                    ("capacityOmittedEvents", "capacity_omitted_events"), ("full", "full")
+                )
+            )) or
             manifest.get("eventCount") != len(rows) or
             manifest.get("captureEpoch") != summary["capture_epoch"] or
             any(manifest.get(key) != summary[key] for key in ("schema", "published", "dropped", "overwritten"))
         ):
             parser.error("manifest does not match this FERF trace")
     result = analyze(rows, summary)
+    candidates = (
+        Path(__file__).with_name("native_channels.json"),
+        Path(__file__).resolve().parents[2] / "assets/data/native_channels.json",
+    )
+    catalog_path = args.catalog or next((path for path in candidates if path.is_file()), None)
+    if catalog_path:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        names = dict(enumerate(catalog["names"]))
+        observed = set()
+        for sample in result["qualifiedDispatchSamples"]:
+            sample["channelsByName"] = {names[index]: weight for index, weight in sample["channels"].items()}
+            observed.update(sample["channelsByName"])
+        result["observedChannels"] = sorted(observed)
+        result["unobservedChannels"] = sorted(set(names.values()) - observed)
     text = json.dumps(result, indent=2)
     if args.json:
         args.json.write_text(text + "\n", encoding="utf-8")
