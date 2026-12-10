@@ -16,7 +16,7 @@ $DependencyRoot = (Resolve-Path $DependencyRoot).Path
 if ((git -C $DependencyRoot remote get-url origin).Trim() -ne $origin) {
     throw "Unexpected CommonLibF4 remote; select a fresh dependency directory."
 }
-if ((git -C $DependencyRoot status --porcelain).Trim()) {
+if (@(git -C $DependencyRoot status --porcelain --ignore-submodules=none).Count -ne 0) {
     throw "Dependency checkout is dirty."
 }
 git -C $DependencyRoot fetch --no-tags origin $revision
@@ -32,15 +32,15 @@ $submodules | Write-Host
 if ($submodules | Where-Object { $_ -match '^[-+U]' }) {
     throw "Uninitialized or mismatched recursive dependency."
 }
-if ((git -C $DependencyRoot status --porcelain).Trim()) {
+if (@(git -C $DependencyRoot status --porcelain --ignore-submodules=none).Count -ne 0) {
     throw "Dependency checkout changed during preparation."
 }
 $env:FERF_COMMONLIBF4_ROOT = $DependencyRoot
 Push-Location $project
 try {
-    if ((git status --porcelain).Trim()) { throw "FERF checkout must be clean." }
+    if (@(git status --porcelain --ignore-submodules=none).Count -ne 0) { throw "FERF checkout must be clean." }
     $commit = (git rev-parse HEAD).Trim()
-    xmake f -y -m releasedbg -a x64 --toolchain=msvc --ferf_build_plugin=y
+    xmake f -y -m releasedbg -a x64 --toolchain=msvc --ferf_build_plugin=y --commonlib_ini=n --commonlib_json=n --commonlib_toml=n --commonlib_xbyak=n --commonlib_random=n
     xmake build -y FERF
     $dll = Join-Path $project "data/F4SE/Plugins/FERF.dll"
     if (-not (Test-Path $dll -PathType Leaf)) { throw "FERF.dll not produced." }

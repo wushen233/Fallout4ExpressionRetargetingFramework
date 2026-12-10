@@ -10,6 +10,10 @@ on:
       - "src/**"
       - "xmake.lua"
       - "tools/build/**"
+      - "LICENSE"
+      - "EXCEPTIONS"
+      - "COPYRIGHT.md"
+      - "docs/DISTRIBUTION.md"
   workflow_dispatch:
 
 permissions:
@@ -33,5 +37,5 @@ jobs:
         shell: pwsh
         run: ./tools/build/compile-upstream.ps1
 
-      # No public binary artifact or release while FERF licensing is unresolved.
-      # The runner-local DLL is used only for compile/link and identity checks.
+      # The license is declared. Keep runner-local output until the linked
+      # dependency inventory and corresponding-source bundle are verified.

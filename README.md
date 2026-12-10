@@ -99,8 +99,8 @@ configuration in a clean checkout using PowerShell 7:
 
 This path uses `FERF_COMMONLIBF4_ROOT` rather than the local workspace
 resolver. It does not replace the owner's local dependency profile or establish
-runtime compatibility. No public linked DLL artifact or release is published
-until the license decision and corresponding-source obligations are resolved.
+runtime compatibility. Linked DLL distribution requires the corresponding source and dependency
+notices described in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
 The diagnostic dispatcher hook is disabled by default. Its only configuration
 file is `Data/F4SE/Plugins/FERF/FERF.ini`; enabling it without an isolated test
@@ -117,7 +117,12 @@ and are not redistributed. `research-local/` is ignored.
 
 ## License
 
-No license has been declared yet. The reference and third-party license audit is
-incomplete. Nothing in this repository grants redistribution rights to
-reference-project code or game assets. Do not redistribute until the audit and
-an explicit license decision are complete.
+Original FERF code is licensed under the [GNU General Public License,
+version 3 or later](LICENSE), with the additional permissions in
+[EXCEPTIONS](EXCEPTIONS). See [COPYRIGHT.md](COPYRIGHT.md) for scope.
+
+For those exceptions, the Modded Code is Fallout 4 (and its variants);
+the Modding Libraries include F4SE. This declaration does not license
+third-party reference projects, game assets, test head models, or local
+captures. Distribution of linked binaries requires corresponding source
+and notices for the actual dependencies; see [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).

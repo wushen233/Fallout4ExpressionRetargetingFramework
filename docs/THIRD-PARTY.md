@@ -1,8 +1,9 @@
 # Third-Party and Reference Boundary
 
-FERF has **no declared license yet**. The reference and third-party audit is not
-complete, and no license text in this repository should be read as granting
-rights to reference-project code or game assets.
+FERF's original code is licensed under GPL-3.0-or-later with the additional
+permissions in the root EXCEPTIONS file. The declaration does not grant
+rights to reference-project code or game assets. The third-party audit
+continues to apply to material outside original FERF work.
 
 ## Reference projects
 
@@ -23,11 +24,12 @@ initializes its recursive submodules; no source is vendored in FERF. See
 `tools/build/compile-upstream.ps1` for exact revisions.
 
 Upstream CommonLibF4 declares GPL-3.0-or-later with a Modding Exception and
-a GPL-3.0 Linking Exception (with Corresponding Source). FERF has not yet
-declared a license. Do not publish the linked DLL as a public CI artifact
-or release until the owner makes an explicit license decision and the
-corresponding-source and third-party requirements are addressed. The compile
-job does not download any game binary or model asset.
+a GPL-3.0 Linking Exception (with Corresponding Source). FERF now uses the
+compatible license and additional permissions in the root LICENSE and
+EXCEPTIONS files. Binary publication still requires the actual build's
+corresponding source and dependency notices, as described in
+[Distribution](DISTRIBUTION.md). The compile job does not download any game
+binary or model asset.
 
 ## Game material
 
