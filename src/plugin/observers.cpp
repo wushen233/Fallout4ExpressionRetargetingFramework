@@ -7,45 +7,33 @@ namespace ferf::diagnostics
     namespace
     {
         Capture g_capture;
+        using UpdateFn = void (*)(void*, std::uint8_t);
+        UpdateFn g_update = nullptr;
+        using ResolveHeadPartFn = void* (*)(void*);
+        ResolveHeadPartFn g_resolveHeadPart = nullptr;
+
+        void* OnResolveHeadPart(void* shape) noexcept
+        {
+            void* result = nullptr;
+            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
+                .shape = reinterpret_cast<std::uintptr_t>(shape) };
+            g_capture.Observe(event, [&] { result = g_resolveHeadPart(shape); });
+            return result;
+        }
+
+        template<Site site>
+        void OnUpdate(void* node, std::uint8_t flag) noexcept
+        {
+            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
+                .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
+            g_capture.Observe(event, [&] { g_update(node, flag); });
+        }
         ResetHelperFn g_resetHelper = nullptr;
         NormalCommitFn g_normalCommit = nullptr;
         FeatureCommitFn g_featureCommit = nullptr;
         HeadBatchFn g_headBatch = nullptr;
         ApplyMorphsFn g_batchDispatch = nullptr;
         ApplyMorphsFn g_singleDispatch = nullptr;
-
-        [[nodiscard]] bool Readable(const void* a_pointer, std::size_t a_size)
-        {
-            if (!a_pointer || a_size == 0) {
-                return false;
-            }
-            MEMORY_BASIC_INFORMATION info{};
-            const auto address = reinterpret_cast<std::uintptr_t>(a_pointer);
-            if (VirtualQuery(a_pointer, &info, sizeof(info)) == 0 ||
-                info.State != MEM_COMMIT ||
-                (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
-                return false;
-            }
-            return address + a_size <=
-                reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-        }
-
-        void CopyNativeArguments(
-            TraceEvent& a_event,
-            const std::uint32_t* a_indices,
-            const float* a_weights,
-            std::uint32_t a_count) noexcept
-        {
-            if (!g_capture.WeightsEnabled() || a_count == 0 || a_count > 54 ||
-                !Readable(a_indices, a_count * sizeof(std::uint32_t)) ||
-                !Readable(a_weights, a_count * sizeof(float))) {
-                return;
-            }
-            a_event.nativeSnapshot = true;
-            a_event.nativeCount = static_cast<std::uint8_t>(a_count);
-            std::memcpy(a_event.indices.data(), a_indices, a_count * sizeof(std::uint32_t));
-            std::memcpy(a_event.weights.data(), a_weights, a_count * sizeof(float));
-        }
 
         void ObserveReset(
             Site a_site,
@@ -97,8 +85,8 @@ namespace ferf::diagnostics
         void OnHeadBatch(void* a_node, void* a_context) noexcept
         {
             TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::HeadBatch,
-                .shape = reinterpret_cast<std::uintptr_t>(a_node),
-                .resourceArgument = reinterpret_cast<std::uintptr_t>(a_context) };
+                .resourceArgument = reinterpret_cast<std::uintptr_t>(a_context),
+                .node = reinterpret_cast<std::uintptr_t>(a_node) };
             g_capture.Observe(event, [&] {
                 g_headBatch(a_node, a_context);
             });
@@ -112,10 +100,8 @@ namespace ferf::diagnostics
             void* a_geometry) noexcept
         {
             TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::BatchDispatch,
-                .geometry = reinterpret_cast<std::uintptr_t>(a_geometry),
                 .morphData = reinterpret_cast<std::uintptr_t>(a_morphData),
-                .count = a_count };
-            CopyNativeArguments(event, a_indices, a_weights, a_count);
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
             g_capture.Observe(event, [&] {
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
             });
@@ -129,10 +115,8 @@ namespace ferf::diagnostics
             void* a_geometry) noexcept
         {
             TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::SingleDispatch,
-                .geometry = reinterpret_cast<std::uintptr_t>(a_geometry),
                 .morphData = reinterpret_cast<std::uintptr_t>(a_morphData),
-                .count = a_count };
-            CopyNativeArguments(event, a_indices, a_weights, a_count);
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
             g_capture.Observe(event, [&] {
                 g_singleDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
             });
@@ -144,15 +128,12 @@ namespace ferf::diagnostics
         return g_capture;
     }
 
-    void SetCaptureWeights(bool a_enabled) noexcept
-    {
-        g_capture.SetWeightsEnabled(a_enabled);
-    }
-
     void InstallObserverPointers(
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile) noexcept
     {
+        g_resolveHeadPart = reinterpret_cast<ResolveHeadPartFn>(a_moduleBase + a_profile.resolveHeadPartRva);
+        g_update = reinterpret_cast<UpdateFn>(a_moduleBase + a_profile.updateRva);
         g_resetHelper = reinterpret_cast<ResetHelperFn>(
             a_moduleBase + a_profile.resetHelperRva);
         g_normalCommit = reinterpret_cast<NormalCommitFn>(
@@ -186,6 +167,21 @@ namespace ferf::diagnostics
             });
         }
         if (a_includeReset) {
+            sites.push_back(hook::CallSiteSpec{
+                .site = a_moduleBase + a_profile.resolveHeadPartCallRva,
+                .target = a_moduleBase + a_profile.resolveHeadPartRva,
+                .detour = reinterpret_cast<void*>(&OnResolveHeadPart)
+            });
+            sites.push_back(hook::CallSiteSpec{
+                .site = a_moduleBase + a_profile.animationUpdateCallRva,
+                .target = a_moduleBase + a_profile.updateRva,
+                .detour = reinterpret_cast<void*>(&OnUpdate<Site::AnimationUpdate>)
+            });
+            sites.push_back(hook::CallSiteSpec{
+                .site = a_moduleBase + a_profile.forceResetCallRva,
+                .target = a_moduleBase + a_profile.updateRva,
+                .detour = reinterpret_cast<void*>(&OnUpdate<Site::ForceResetUpdate>)
+            });
             sites.push_back(hook::CallSiteSpec{
                 .site = a_moduleBase + a_profile.resetCall1Rva,
                 .target = a_moduleBase + a_profile.resetHelperRva,

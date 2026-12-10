@@ -1,76 +1,77 @@
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from analysis.trace_analyzer import Row, analyze  # noqa: E402
+from analysis.trace_analyzer import analyze, load_rows  # noqa: E402
 
 
-def row(sequence: int, event_id: int, scope: int, site: int, enter: bool, thread: int = 7) -> Row:
-    return Row(
-        sequence=sequence,
-        event_id=event_id,
-        scope=scope,
-        parent_scope=0 if scope == event_id else scope,
-        nesting=0,
-        thread=thread,
-        site=site,
-        enter=enter,
-        shape="0x100",
-        geometry="0x200",
-        morph_data="0x300",
-        base="0x400",
-        resource_argument="0",
-        auxiliary="0",
-        count=1,
-        flag=0,
-        native_snapshot=False,
-        indices="",
-        weights="",
-        generation="UNKNOWN",
-        buffer="UNKNOWN",
-    )
+@pytest.fixture(scope="module")
+def traces(tmp_path_factory):
+    executable = os.getenv("FERF_TEST_EXE")
+    if not executable:
+        pytest.skip("set FERF_TEST_EXE to the built C++ test runner")
+    prefix = tmp_path_factory.mktemp("ferf") / "trace"
+    subprocess.run([executable, "--export-trace-fixtures", str(prefix)], check=True)
+    return {variant: load_rows(Path(f"{prefix}.{variant}.csv")) for variant in ("empty", "events", "wrapped")}
 
 
-def test_normal_scope_and_reset_batch_correlation() -> None:
-    rows = [
-        row(1, 1, 1, 0, True),
-        row(2, 1, 1, 0, False),
-        row(3, 2, 1, 5, True),
-        row(4, 2, 1, 5, False),
-    ]
-    result = analyze(rows, {"published": 4, "dropped": 0, "overwritten": 0})
-    assert result["completeScopes"] == 1
-    assert result["resetWithoutBatch"] == 0
-    assert result["batchWithoutReset"] == 0
+def test_cpp_export_to_analyzer(traces):
+    meta, rows = traces["empty"]
+    assert analyze(rows, meta)["rows"] == 0
+    assert meta["capture_epoch"] == 1
+    meta, rows = traces["events"]
+    assert meta["capture_epoch"] == 2
+    assert {(row.indices, row.weights) for row in rows if row.native_snapshot} == {("1|2", "0.5|0.25")}
+    assert {(row.indices, row.weights) for row in rows if not row.native_snapshot} == {("", "")}
+    result = analyze(rows, meta)
+    assert result["completeScopes"] == result["resetBatchScopes"] == 1
+    assert result["correlatedHeadParts"] == 2
+    assert result["unknownHeadPartCalls"] == 0
 
 
-def test_reentrant_missing_multithread_and_unordered() -> None:
-    rows = [
-        row(3, 2, 1, 3, True, thread=9),
-        row(1, 1, 1, 0, True, thread=7),
-        row(4, 2, 1, 3, False, thread=9),
-        row(2, 1, 1, 0, False, thread=7),
-    ]
-    result = analyze(rows, {"published": 4, "dropped": 2, "overwritten": 0})
-    assert result["completeScopes"] == 1
-    assert result["outOfOrderRows"] > 0
-    assert result["reentrantRows"] == 0
-    assert set(result["threads"]) == {"7", "9"}
-
-
-def test_missing_exit_and_duplicate_tokens() -> None:
-    rows = [
-        row(1, 1, 1, 0, True),
-        row(2, 2, 1, 5, True),
-        row(3, 2, 1, 5, False),
-        row(4, 3, 1, 5, True),
-    ]
-    result = analyze(rows, {"published": 4, "dropped": 0, "overwritten": 1})
+@pytest.mark.parametrize("edit", ["cross_thread", "missing_root", "duplicate_id", "lost_pair", "wrong_epoch", "exit_first", "wrong_parent"])
+def test_adversarial_trace_integrity(traces, edit):
+    metadata, original = traces["events"]
+    meta, rows = dict(metadata), list(original)
+    if edit == "cross_thread":
+        rows[-1] = replace(rows[-1], thread=8)
+    elif edit == "missing_root":
+        rows = rows[1:-1]
+        rows = [replace(row, sequence=index) for index, row in enumerate(rows, 1)]
+        meta["published"] = len(rows)
+    elif edit == "duplicate_id":
+        rows[2] = replace(rows[2], event_id=rows[0].event_id)
+    elif edit == "lost_pair":
+        child = rows[1].event_id
+        rows = [row for row in rows if row.event_id != child]
+        rows = [replace(row, sequence=index) for index, row in enumerate(rows, 1)]
+        meta.update(published=len(rows), dropped=2)
+    elif edit == "wrong_epoch":
+        rows[-1] = replace(rows[-1], capture_epoch=3)
+    elif edit == "exit_first":
+        rows[0] = replace(rows[0], enter=False)
+        rows[-1] = replace(rows[-1], enter=True)
+    else:
+        child = rows[1].event_id
+        rows = [replace(row, parent_invocation=0) if row.event_id == child else row for row in rows]
+    result = analyze(rows, meta)
+    assert result["completeScopes"] == 0
     assert result["incompleteScopes"] == 1
-    assert 1 in result["incompleteEventIds"]
-    assert result["duplicateGeometryTokens"]["0x200"] == 4
-    assert result["resetWithoutBatch"] == 0
+    assert result["correlatedHeadParts"] == 0
+
+
+def test_wraparound(traces):
+    meta, rows = traces["wrapped"]
+    assert len(rows) == 1024 and meta["overwritten"] == 176
+    result = analyze(rows, meta)
+    assert result["captureLoss"]
+    assert result["completeScopes"] == 512

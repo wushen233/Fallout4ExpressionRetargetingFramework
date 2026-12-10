@@ -28,8 +28,13 @@ bool TestObserverAbi();
 bool TestTraceAndPatch();
 bool TestWin32HookInstaller();
 
-int main()
+bool ExportTraceFixtures(const char* path);
+
+int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string_view(argv[1]) == "--export-trace-fixtures") {
+        return ExportTraceFixtures(argv[2]) ? 0 : 1;
+    }
     FERF_CHECK(TestDiagnosticRing());
     FERF_CHECK(TestObserverAbi());
     FERF_CHECK(TestTraceAndPatch());

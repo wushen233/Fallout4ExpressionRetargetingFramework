@@ -40,6 +40,19 @@ namespace ferf::runtime
             0x00, 0xF3, 0x0F, 0x10, 0x05, 0x27, 0x0B, 0x24
         };
 
+        constexpr std::array<std::uint8_t, 16> kUpdatePrologue{
+            0x4C, 0x8B, 0xDC, 0x53, 0x48, 0x81, 0xEC, 0x90,
+            0x00, 0x00, 0x00, 0x0F, 0xB7, 0x81, 0x32, 0x01
+        };
+        constexpr std::array<std::uint8_t, 16> kOgResolvePrologue{
+            0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83,
+            0xEC, 0x20, 0x33, 0xFF, 0x48, 0x85, 0xC9, 0x74
+        };
+        constexpr std::array<std::uint8_t, 16> kAeResolvePrologue{
+            0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x85,
+            0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0xD8, 0x48, 0x85
+        };
+
         // Evidence: FERF-01 native binary audit. Both profiles share the same
         // first-16-byte prologue, but the RVAs and CALL displacements differ.
         constexpr Profile kOg{
@@ -61,7 +74,7 @@ namespace ferf::runtime
             0x678F25,
             0x685C0F,
             0x685C80,
-            kOgHeadBatchPrologue
+            kOgHeadBatchPrologue, 0x685A60, 0x6861D2, 0xD39740, 0x685B08, 0x687D80
         };
 
         constexpr Profile kAe{
@@ -83,7 +96,7 @@ namespace ferf::runtime
             0x6DE456,
             0x6E88B1,
             0x6E8920,
-            kAeHeadBatchPrologue
+            kAeHeadBatchPrologue, 0x6E86F0, 0x6E90B3, 0xC348C0, 0x6E87A6, 0x6EA7B0
         };
     }
 
@@ -142,7 +155,7 @@ namespace ferf::runtime
             const auto target = address + 5 + static_cast<std::intptr_t>(displacement);
             const auto expected = a_moduleBase + a_expectedTargetRva;
             if (target != expected) {
-                a_reason = "CALL target does not match the audited ApplyMorphs RVA";
+                a_reason = "CALL target does not match its audited RVA";
                 return false;
             }
             return true;
@@ -265,6 +278,12 @@ namespace ferf::runtime
                 a_reason)) {
             return false;
         }
-        return true;
+        return VerifyFunction(a_moduleBase, a_profile.updateRva, kUpdatePrologue, "update loop", a_reason) &&
+            VerifyCallSite(a_moduleBase, a_profile.animationUpdateCallRva, a_profile.updateRva, a_reason) &&
+            VerifyCallSite(a_moduleBase, a_profile.forceResetCallRva, a_profile.updateRva, a_reason) &&
+            VerifyFunction(a_moduleBase, a_profile.resolveHeadPartRva,
+                a_profile.kind == Kind::Ae111240 ? kAeResolvePrologue : kOgResolvePrologue,
+                "head-part morph-data resolver", a_reason) &&
+            VerifyCallSite(a_moduleBase, a_profile.resolveHeadPartCallRva, a_profile.resolveHeadPartRva, a_reason);
     }
 }

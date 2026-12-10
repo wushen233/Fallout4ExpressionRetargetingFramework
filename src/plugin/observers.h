@@ -10,7 +10,6 @@
 namespace ferf::diagnostics
 {
     [[nodiscard]] Capture& GetCapture() noexcept;
-    void SetCaptureWeights(bool a_enabled) noexcept;
     void InstallObserverPointers(
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile) noexcept;

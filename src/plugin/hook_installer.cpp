@@ -4,8 +4,9 @@
 #include <array>
 #include <cstring>
 #include <limits>
-#include <optional>
-#include <tlhelp32.h>
+
+#include <winternl.h>
+#include <memory>
 
 namespace ferf::hook
 {
@@ -14,25 +15,57 @@ namespace ferf::hook
         constexpr std::size_t kHookSize = 5;
         constexpr std::size_t kTrampolineSize = 14;
 
-        [[nodiscard]] std::optional<std::vector<DWORD>> ProcessThreadIds()
+        using ThreadIds = std::array<DWORD, 512>;
+        using QuerySystem = NTSTATUS (NTAPI*)(SYSTEM_INFORMATION_CLASS, PVOID, ULONG, PULONG);
+        constexpr ULONG kSnapshotBytes = 4 * 1024 * 1024;
+
+        [[nodiscard]] bool ProcessThreadIds(
+            QuerySystem query, std::span<std::byte> buffer, ThreadIds& ids, std::size_t& count) noexcept
         {
-            std::vector<DWORD> result;
-            const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if (snapshot == INVALID_HANDLE_VALUE) {
-                return std::nullopt;
+            ULONG length = 0;
+            if (query(SystemProcessInformation, buffer.data(),
+                      static_cast<ULONG>(buffer.size()), &length) != 0 || length > buffer.size()) {
+                return false;
             }
-            THREADENTRY32 entry{};
-            entry.dwSize = sizeof(entry);
-            if (Thread32First(snapshot, &entry)) {
-                do {
-                    if (entry.th32OwnerProcessID == GetCurrentProcessId() &&
-                        entry.th32ThreadID != GetCurrentThreadId()) {
-                        result.push_back(entry.th32ThreadID);
+
+            const auto pid = GetCurrentProcessId();
+            const auto self = GetCurrentThreadId();
+            for (std::size_t offset = 0; offset < length;) {
+                if (length - offset < sizeof(SYSTEM_PROCESS_INFORMATION)) {
+                    return false;
+                }
+                const auto& process = *reinterpret_cast<const SYSTEM_PROCESS_INFORMATION*>(buffer.data() + offset);
+                const auto extent = process.NextEntryOffset ? process.NextEntryOffset : length - offset;
+                if (extent < sizeof(process) || extent > length - offset ||
+                    extent % alignof(SYSTEM_PROCESS_INFORMATION) != 0) {
+                    return false;
+                }
+                if (reinterpret_cast<std::uintptr_t>(process.UniqueProcessId) == pid) {
+                    if (process.NumberOfThreads == 0 || process.NumberOfThreads > ids.size() ||
+                        process.NumberOfThreads > (extent - sizeof(process)) / sizeof(SYSTEM_THREAD_INFORMATION)) {
+                        return false;
                     }
-                } while (Thread32Next(snapshot, &entry));
+                    const auto* threads = reinterpret_cast<const SYSTEM_THREAD_INFORMATION*>(&process + 1);
+                    count = 0;
+                    bool foundSelf = false;
+                    for (ULONG index = 0; index < process.NumberOfThreads; ++index) {
+                        const auto& client = threads[index].ClientId;
+                        const auto thread = reinterpret_cast<std::uintptr_t>(client.UniqueThread);
+                        if (reinterpret_cast<std::uintptr_t>(client.UniqueProcess) != pid ||
+                            thread == 0 || thread > MAXDWORD) {
+                            return false;
+                        }
+                        if (thread == self) {
+                            foundSelf = true;
+                        } else {
+                            ids[count++] = static_cast<DWORD>(thread);
+                        }
+                    }
+                    return foundSelf;
+                }
+                offset += extent;
             }
-            CloseHandle(snapshot);
-            return result;
+            return false;
         }
 
         [[nodiscard]] bool AllocateNear(
@@ -117,12 +150,13 @@ namespace ferf::hook
             const std::uintptr_t a_site,
             const std::uintptr_t a_target,
             std::array<unsigned char, kHookSize>& a_original,
-            std::string& a_reason)
+            const char*& a_reason) noexcept
         {
             MEMORY_BASIC_INFORMATION info{};
             if (VirtualQuery(reinterpret_cast<const void*>(a_site), &info, sizeof(info)) == 0 ||
                 info.State != MEM_COMMIT ||
-                (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+                (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 ||
+                a_site + kHookSize > reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize) {
                 a_reason = "CALL site is not readable";
                 return false;
             }
@@ -152,21 +186,48 @@ namespace ferf::hook
 
     Transaction::~Transaction()
     {
-        if (!_installed && PatchedCount() == 0) {
+        if (!_everPublished && !_residual) {
             FreeTrampolines();
         }
     }
 
     bool Transaction::Prepare(std::string& a_reason)
     {
-        for (auto& site : _sites) {
+        for (std::size_t index = 0; index < _sites.size(); ++index) {
+            auto& site = _sites[index];
+            for (std::size_t prior = 0; prior < index; ++prior) {
+                const auto address = _sites[prior].spec.site;
+                const auto distance = address > site.spec.site ? address - site.spec.site : site.spec.site - address;
+                if (distance < kHookSize) {
+                    a_reason = "overlapping CALL site specifications";
+                    return false;
+                }
+            }
             if (site.spec.site == 0 || site.spec.target == 0 || site.spec.detour == nullptr) {
                 a_reason = "incomplete CALL site specification";
                 return false;
             }
-            if (!VerifySite(site.spec.site, site.spec.target, site.original, a_reason)) {
+            const char* reason = nullptr;
+            if (!VerifySite(site.spec.site, site.spec.target, site.original, reason)) {
+                a_reason = reason;
                 return false;
             }
+            SYSTEM_INFO system{};
+            GetSystemInfo(&system);
+            MEMORY_BASIC_INFORMATION memory{};
+            if (site.spec.site % system.dwPageSize > system.dwPageSize - kHookSize ||
+                VirtualQuery(reinterpret_cast<void*>(site.spec.site), &memory, sizeof(memory)) == 0 ||
+                memory.Protect != PAGE_EXECUTE_READ) {
+                a_reason = "CALL must lie within one execute/read page";
+                return false;
+            }
+            site.originalProtection = memory.Protect;
+#ifdef FERF_TEST_INSTALLER_FAULTS
+            if (fault == TestFault::Allocation && &site == &_sites[faultSite]) {
+                a_reason = "injected trampoline allocation failure";
+                return false;
+            }
+#endif
             if (!AllocateNear(site.spec.site, site.trampoline, a_reason) ||
                 !WriteTrampoline(site.trampoline, site.spec.detour, a_reason)) {
                 return false;
@@ -175,62 +236,101 @@ namespace ferf::hook
         return true;
     }
 
-    bool Transaction::SuspendOtherThreads(std::string& a_reason)
+    bool Transaction::SuspendOtherThreads(std::span<std::byte> buffer, const char*& reason) noexcept
     {
-        std::vector<DWORD> known;
-        for (int pass = 0; pass < 6; ++pass) {
-            bool added = false;
-            const auto ids = ProcessThreadIds();
-            if (!ids) {
-                a_reason = "thread snapshot failed";
+        const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto query = ntdll ? reinterpret_cast<QuerySystem>(
+            GetProcAddress(ntdll, "NtQuerySystemInformation")) : nullptr;
+        ThreadIds ids{};
+        ThreadIds verification{};
+        std::size_t count = 0;
+        std::size_t verifiedCount = 0;
+        if (!query || !ProcessThreadIds(query, buffer, ids, count)) {
+            reason = "initial thread enumeration failed";
+            return false;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto handle = OpenThread(
+                THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                FALSE, ids[index]);
+            if (!handle || GetThreadId(handle) != ids[index] ||
+                GetProcessIdOfThread(handle) != GetCurrentProcessId()) {
+                if (handle) {
+                    CloseHandle(handle);
+                }
+                for (std::size_t opened = 0; opened < _threadCount; ++opened) {
+                    CloseHandle(_threads[opened]);
+                }
+                _threadCount = 0;
+                reason = "could not validate peer thread identity";
                 return false;
             }
-            for (const auto id : *ids) {
-                if (std::find(known.begin(), known.end(), id) != known.end()) {
-                    continue;
-                }
-                const auto handle = OpenThread(
-                    THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
-                    FALSE,
-                    id);
-                if (!handle) {
-                    if (GetLastError() != ERROR_INVALID_PARAMETER) {
-                        a_reason = "OpenThread failed";
-                        return false;
-                    }
-                    continue;
-                }
-                if (SuspendThread(handle) == static_cast<DWORD>(-1)) {
-                    const auto error = GetLastError();
-                    CloseHandle(handle);
-                    if (error != ERROR_INVALID_PARAMETER) {
-                        a_reason = "SuspendThread failed";
-                        return false;
-                    }
-                    continue;
-                }
-                _threads.push_back(handle);
-                known.push_back(id);
-                added = true;
-            }
-            if (!added) {
-                return true;
+            _threads[index] = handle;
+            ++_threadCount;
+        }
+
+        std::size_t suspended = 0;
+        for (; suspended < count; ++suspended) {
+            if (SuspendThread(_threads[suspended]) == static_cast<DWORD>(-1)) {
+                break;
             }
         }
-        a_reason = "thread set did not become stable";
-        return false;
+        for (std::size_t index = suspended; index < count; ++index) {
+            CloseHandle(_threads[index]);
+        }
+        _threadCount = suspended;
+        if (suspended != count) {
+            reason = "peer thread suspension failed";
+            return false;
+        }
+
+        for (std::size_t index = 0; index < count; ++index) {
+            CONTEXT context{};
+            context.ContextFlags = CONTEXT_CONTROL;
+            if (WaitForSingleObject(_threads[index], 0) != WAIT_TIMEOUT ||
+                !GetThreadContext(_threads[index], &context)) {
+                reason = "peer thread context unavailable";
+                return false;
+            }
+            for (const auto& site : _sites) {
+                if (context.Rip >= site.spec.site && context.Rip - site.spec.site < kHookSize) {
+                    reason = "peer instruction pointer lies inside a CALL site";
+                    return false;
+                }
+            }
+        }
+        if (!ProcessThreadIds(query, buffer, verification, verifiedCount) || count != verifiedCount ||
+            !std::is_permutation(ids.begin(), ids.begin() + count, verification.begin())) {
+            reason = "thread set changed during suspension";
+            return false;
+        }
+        // Holding the original handles lets us reject a terminated identity even
+        // if a newly enumerated thread happened to reuse its numeric ID.
+        for (std::size_t index = 0; index < count; ++index) {
+            if (WaitForSingleObject(_threads[index], 0) != WAIT_TIMEOUT) {
+                reason = "peer thread identity changed";
+                return false;
+            }
+        }
+        return true;
     }
 
-    void Transaction::ResumeThreads() noexcept
+    bool Transaction::ResumeThreads() noexcept
     {
-        for (const auto handle : _threads) {
-            ResumeThread(handle);
+        bool restored = true;
+        for (std::size_t index = 0; index < _threadCount; ++index) {
+            const auto handle = _threads[index];
+            const auto count = ResumeThread(handle);
+            if (count == static_cast<DWORD>(-1) || count == 0) {
+                restored = false;
+            }
             CloseHandle(handle);
         }
-        _threads.clear();
+        _threadCount = 0;
+        return restored;
     }
 
-    bool Transaction::PatchOne(Site& a_site, std::string& a_reason)
+    bool Transaction::PatchOne(Site& a_site, const char*& a_reason) noexcept
     {
         std::array<unsigned char, kHookSize> check{};
         if (!VerifySite(a_site.spec.site, a_site.spec.target, check, a_reason) ||
@@ -254,6 +354,12 @@ namespace ferf::hook
         std::memcpy(patch.data() + 1, &relative, sizeof(relative));
 
         DWORD oldProtect = 0;
+#ifdef FERF_TEST_INSTALLER_FAULTS
+        if (fault == TestFault::Protect && &a_site == &_sites[faultSite]) {
+            a_reason = "injected CALL protection failure";
+            return false;
+        }
+#endif
         if (!VirtualProtect(
                 reinterpret_cast<void*>(a_site.spec.site),
                 kHookSize,
@@ -262,9 +368,18 @@ namespace ferf::hook
             a_reason = "CALL page protection failed";
             return false;
         }
+        if (oldProtect != a_site.originalProtection) {
+            DWORD ignored = 0;
+            if (!VirtualProtect(reinterpret_cast<void*>(a_site.spec.site), kHookSize, oldProtect, &ignored)) {
+                a_site.patched = true;
+            }
+            a_reason = "CALL page protection changed after preflight";
+            return false;
+        }
+        _everPublished = true;
         std::memcpy(reinterpret_cast<void*>(a_site.spec.site), patch.data(), patch.size());
         a_site.patched = true;
-        const auto flushed = FlushInstructionCache(
+        auto flushed = FlushInstructionCache(
             GetCurrentProcess(),
             reinterpret_cast<const void*>(a_site.spec.site),
             kHookSize);
@@ -280,7 +395,17 @@ namespace ferf::hook
                 kHookSize,
                 oldProtect,
                 &ignored) != 0;
-        if (!flushed || !written || !restoredProtect) {
+#ifdef FERF_TEST_INSTALLER_FAULTS
+        if ((fault == TestFault::CacheFlush || fault == TestFault::RestoreProtection) &&
+            &a_site == &_sites[faultSite]) {
+            flushed = false;
+        }
+#endif
+        MEMORY_BASIC_INFORMATION protection{};
+        const auto protectionMatches = restoredProtect &&
+            VirtualQuery(reinterpret_cast<void*>(a_site.spec.site), &protection, sizeof(protection)) != 0 &&
+            protection.Protect == a_site.originalProtection;
+        if (!flushed || !written || !protectionMatches) {
             a_reason = !flushed ? "CALL cache flush failed" :
                 !written ? "CALL write verification failed" :
                 "CALL page protection restore failed";
@@ -290,7 +415,7 @@ namespace ferf::hook
         return true;
     }
 
-    bool Transaction::RestoreOne(Site& a_site, std::string& a_reason)
+    bool Transaction::RestoreOne(Site& a_site, const char*& a_reason) noexcept
     {
         if (!a_site.patched) {
             return true;
@@ -319,13 +444,20 @@ namespace ferf::hook
                 a_site.original.size()) == 0;
         DWORD ignored = 0;
         const auto restoredProtect =
+#ifdef FERF_TEST_INSTALLER_FAULTS
+            !(fault == TestFault::RestoreProtection && &a_site == &_sites[faultSite]) &&
+#endif
             VirtualProtect(
                 reinterpret_cast<void*>(a_site.spec.site),
                 kHookSize,
-                oldProtect,
+                a_site.originalProtection,
                 &ignored) != 0;
-        a_site.patched = !written;
-        if (!flushed || !written || !restoredProtect) {
+        MEMORY_BASIC_INFORMATION protection{};
+        const auto protectionMatches = restoredProtect &&
+            VirtualQuery(reinterpret_cast<void*>(a_site.spec.site), &protection, sizeof(protection)) != 0 &&
+            protection.Protect == a_site.originalProtection;
+        a_site.patched = !flushed || !written || !protectionMatches;
+        if (a_site.patched) {
             a_reason = !flushed ? "CALL restore cache flush failed" :
                 !written ? "CALL restore verification failed" :
                 "CALL restore page protection failed";
@@ -346,71 +478,69 @@ namespace ferf::hook
 
     Status Transaction::Install(std::string& a_reason)
     {
+        if (_residual) {
+            a_reason = "residual state requires process exit";
+            return Status::Partial;
+        }
         if (_installed) {
             return Status::Installed;
         }
-        if (!Prepare(a_reason)) {
+        if (_sites.empty() || !Prepare(a_reason)) {
             FreeTrampolines();
             return Status::PreflightFailed;
         }
-        if (!SuspendOtherThreads(a_reason)) {
-            ResumeThreads();
-            FreeTrampolines();
-            return Status::QuiesceFailed;
-        }
 
-        std::size_t applied = 0;
-        for (; applied < _sites.size(); ++applied) {
-            if (!PatchOne(_sites[applied], a_reason)) {
-                break;
+        const auto buffer = std::make_unique_for_overwrite<std::byte[]>(kSnapshotBytes);
+        // Commit the buffer's pages before parking any peer thread.
+        std::memset(buffer.get(), 0, kSnapshotBytes);
+        const char* reason = "";
+        const auto patch = [&]() noexcept {
+            if (!SuspendOtherThreads({buffer.get(), kSnapshotBytes}, reason)) {
+                return Status::QuiesceFailed;
             }
-        }
-        if (applied != _sites.size()) {
-            bool restored = true;
-            if (_sites[applied].patched &&
-                !RestoreOne(_sites[applied], a_reason)) {
-                restored = false;
-            }
-            for (std::size_t index = applied; index > 0; --index) {
-                if (!RestoreOne(_sites[index - 1], a_reason)) {
-                    restored = false;
+            for (const auto& site : _sites) {
+                std::array<unsigned char, kHookSize> check{};
+                if (!VerifySite(site.spec.site, site.spec.target, check, reason) || check != site.original) {
+                    reason = "CALL site changed after quiescence";
+                    return Status::QuiesceFailed;
                 }
             }
-            ResumeThreads();
-            if (!restored) {
-                return Status::Partial;
+            for (std::size_t index = 0; index < _sites.size(); ++index) {
+                if (PatchOne(_sites[index], reason)) {
+                    continue;
+                }
+                bool restored = true;
+                for (std::size_t rollback = index + 1; rollback != 0; --rollback) {
+                    restored = RestoreOne(_sites[rollback - 1], reason) && restored;
+                }
+                return restored ? Status::RolledBack : Status::Partial;
             }
-            FreeTrampolines();
-            return Status::RolledBack;
+            return Status::Installed;
+        };
+        auto status = patch();
+        if (!ResumeThreads()) {
+#ifndef FERF_TEST_INSTALLER_FAULTS
+            // A suspended owner may hold logging or allocator locks.
+            TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
+#endif
+            reason = "peer thread resume failed; exit the process";
+            status = Status::Partial;
         }
-
-        _installed = true;
-        ResumeThreads();
-        return Status::Installed;
+        _residual = status == Status::Partial;
+        _installed = status == Status::Installed;
+        if (!_everPublished && !_residual) {
+            FreeTrampolines();
+        }
+        a_reason = reason;
+        return status;
     }
 
     Status Transaction::Restore(std::string& a_reason)
     {
-        if (!_installed) {
-            FreeTrampolines();
-            return Status::Clean;
-        }
-        if (!SuspendOtherThreads(a_reason)) {
-            ResumeThreads();
+        if (_installed || _residual || _everPublished) {
+            a_reason = "hot restoration is disabled; exit the process";
             return Status::Partial;
         }
-        bool restored = true;
-        for (auto& site : _sites) {
-            if (!RestoreOne(site, a_reason)) {
-                restored = false;
-            }
-        }
-        ResumeThreads();
-        if (!restored) {
-            return Status::Partial;
-        }
-        _installed = false;
-        FreeTrampolines();
         return Status::Clean;
     }
 

@@ -5,6 +5,7 @@
 #include "observers.h"
 
 #include <memory>
+#include <sstream>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -13,6 +14,9 @@ namespace ferf::diagnostics
     namespace
     {
         Config g_config;
+        unsigned g_siteMask = 0;
+        std::mutex g_lifecycle;
+        bool g_capturing = false;
         std::unique_ptr<hook::Transaction> g_transaction;
 
         [[nodiscard]] std::filesystem::path TraceDirectory()
@@ -31,22 +35,24 @@ namespace ferf::diagnostics
 
         void OnMessage(F4SE::MessagingInterface::Message* a_message)
         {
-            if (!a_message) {
+            const std::lock_guard lock(g_lifecycle);
+            if (!a_message || g_siteMask == 0) {
                 return;
             }
             const auto type = a_message->type;
             if (type == F4SE::MessagingInterface::kPreLoadGame ||
                 type == F4SE::MessagingInterface::kPreSaveGame) {
-                if (g_config.enableCapture) {
+                if (g_capturing) {
                     GetCapture().Stop();
+                    g_capturing = false;
                     (void)ExportTrace();
                 }
                 return;
             }
             if (type == F4SE::MessagingInterface::kPostLoadGame && g_config.enableCapture &&
-                g_config.captureOnLoad) {
-                GetCapture().SetWeightsEnabled(g_config.captureWeights);
+                g_config.captureOnLoad && a_message->dataLen == 1 && a_message->data && !g_capturing) {
                 GetCapture().Start();
+                g_capturing = true;
                 REX::INFO("[FERF] runtime capture started");
             }
         }
@@ -92,8 +98,10 @@ namespace ferf::diagnostics
         const auto status = transaction->Install(a_reason);
         switch (status) {
         case hook::Status::Installed:
-            GetCapture().SetWeightsEnabled(a_config.captureWeights);
+            g_siteMask = (a_config.enableDispatcherHook ? 0x060u : 0u) |
+                         (a_config.enableResetObserver ? 0x39Fu : 0u);
             g_transaction = std::move(transaction);
+            REX::INFO("[FERF] observer install status=INSTALLED siteMask={:03X}", g_siteMask);
             return true;
         case hook::Status::RolledBack:
             a_reason = "observer installation rolled back";
@@ -105,7 +113,10 @@ namespace ferf::diagnostics
             a_reason = "observer quiesce failed: " + a_reason;
             return false;
         case hook::Status::Partial:
-            a_reason = "observer installation left residual patches: " + a_reason;
+            g_transaction = std::move(transaction);
+            REX::ERROR("[FERF] observer install status=PARTIAL uncertainSites={} reason={}. Exiting test process.",
+                g_transaction->PatchedCount(), a_reason);
+            TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
             return false;
         case hook::Status::Clean:
         default:
@@ -118,8 +129,11 @@ namespace ferf::diagnostics
     {
         g_config = a_config;
         if (auto* messaging = F4SE::GetMessagingInterface()) {
-            messaging->RegisterListener(&OnMessage);
+            if (messaging->RegisterListener(&OnMessage)) {
+                return;
+            }
         }
+        REX::ERROR("[FERF] could not register the trace capture listener");
     }
 
     bool ExportTrace()
@@ -135,20 +149,35 @@ namespace ferf::diagnostics
             REX::WARN("[FERF] trace directory create failed");
             return false;
         }
-        const auto csvPath = directory / "FERF-Trace.csv";
+        std::ostringstream wire;
+        DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+        std::uint64_t epoch = 0;
+        if (!GetCapture().TryExport(wire, snapshot, &epoch)) {
+            return false;
+        }
+
+        GUID id{};
+        wchar_t captureId[39]{};
+        if (FAILED(CoCreateGuid(&id)) || StringFromGUID2(id, captureId, 39) == 0) {
+            return false;
+        }
+        const std::filesystem::path idPath(captureId);
+        const auto stem = "FERF-Trace-" + idPath.string();
+        const auto csvPath = directory / (stem + ".csv");
         std::ofstream csv(csvPath, std::ios::trunc);
         if (!csv) {
             REX::WARN("[FERF] trace export open failed");
             return false;
         }
-        typename DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
-        if (!GetCapture().TryExport(csv, snapshot)) {
-            REX::WARN("[FERF] trace export skipped: event ring busy");
+        csv << wire.str();
+        csv.close();
+        if (!csv) {
             return false;
         }
 
-        const auto manifestPath = directory / "FERF-Trace-Manifest.json";
-        std::ofstream manifest(manifestPath, std::ios::trunc);
+        const auto manifestPath = directory / (stem + ".json");
+        const auto stagedManifest = directory / (stem + ".json.tmp");
+        std::ofstream manifest(stagedManifest, std::ios::trunc);
         if (!manifest) {
             REX::WARN("[FERF] trace manifest open failed");
             return false;
@@ -159,11 +188,26 @@ namespace ferf::diagnostics
                  << '.' << ferf::kVersionPatch << "\",\n"
                  << "  \"runtime\": \"" << F4SE::GetRuntimeVersion().string() << "\",\n"
                  << "  \"captureMode\": \"runtime\",\n"
+                 << "  \"schema\": 2,\n"
+                 << "  \"captureId\": \"" << idPath.string() << "\",\n"
+                 << "  \"captureEpoch\": " << epoch << ",\n"
+                 << "  \"csv\": \"" << csvPath.filename().string() << "\",\n"
+                 << "  \"installStatus\": \"INSTALLED\",\n"
+                 << "  \"installedSiteMask\": " << g_siteMask << ",\n"
+                 << "  \"commit\": \"" << FERF_BUILD_COMMIT << "\",\n"
                  << "  \"eventCount\": " << snapshot.count << ",\n"
                  << "  \"published\": " << snapshot.published << ",\n"
                  << "  \"dropped\": " << snapshot.dropped << ",\n"
                  << "  \"overwritten\": " << snapshot.overwritten << "\n"
                  << "}\n";
+        manifest.close();
+        if (!manifest) {
+            return false;
+        }
+        std::filesystem::rename(stagedManifest, manifestPath, error);
+        if (error) {
+            return false;
+        }
         REX::INFO(
             "[FERF] trace exported events={} dropped={} overwritten={}",
             snapshot.count,

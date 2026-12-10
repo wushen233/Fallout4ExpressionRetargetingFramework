@@ -51,20 +51,25 @@ namespace
 
         const auto config = ferf::diagnostics::LoadConfig();
         if (config.enableDispatcherHook || config.enableResetObserver) {
-            if (ferf::diagnostics::InstallObservers(profile, base, config, reason)) {
-                REX::INFO("[FERF] runtime observer hooks installed");
-            } else {
-                REX::ERROR("[FERF] runtime observer installation failed: {}", reason);
+            if (config.captureWeights) {
+                REX::ERROR("[FERF] CaptureWeights is unsupported by the experimental observer");
+                return true;
+            }
+            if (runtime != F4SE::RUNTIME_1_10_163) {
+                REX::ERROR("[FERF] the isolated observer experiment requires OG 1.10.163");
+                return true;
+            }
+            if (!ferf::diagnostics::InstallObservers(profile, base, config, reason)) {
+                REX::ERROR("[FERF] isolated observer installation failed: {}. Exiting test process.", reason);
+                TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
+                return true;
+            }
+            REX::INFO("[FERF] runtime observer hooks installed");
+            if (config.enableCapture) {
+                ferf::diagnostics::RegisterMessageListener(config);
             }
         } else {
             REX::INFO("[FERF] observer hooks disabled");
-        }
-        if (config.enableCapture) {
-            ferf::diagnostics::RegisterMessageListener(config);
-            REX::INFO("[FERF] runtime capture configured");
-        }
-        if (config.enableCapture && !config.enableDispatcherHook && !config.enableResetObserver) {
-            REX::WARN("[FERF] capture enabled without observer hooks");
         }
         return true;
     }

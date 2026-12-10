@@ -22,8 +22,18 @@ jobs:
       - name: Build core
         run: xmake build -y ferf_core
 
-      - name: Run unit tests
-        run: xmake run ferf_tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run unit tests and verify the C++ trace wire format
+        shell: pwsh
+        run: |
+          xmake build -y ferf_tests
+          xmake run ferf_tests
+          python -m pip install --disable-pip-version-check pytest
+          $env:FERF_TEST_EXE = (Get-ChildItem build -Recurse -Filter ferf_tests.exe | Select-Object -First 1).FullName
+          python -m pytest tests/python/test_trace_analyzer.py -q
 
       - name: Whitespace check
         shell: pwsh

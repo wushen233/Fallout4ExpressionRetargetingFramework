@@ -2,6 +2,10 @@
 #include "ferf/patch_transaction.h"
 
 #include <sstream>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <latch>
 
 namespace
 {
@@ -69,17 +73,65 @@ bool TestTraceAndPatch()
 
     using namespace ferf::diagnostics;
     static Capture capture;
+    std::latch entered{1};
+    std::latch finish{1};
     capture.Start();
-    capture.Observe({.site = Site::ResetCall1, .shape = 42}, [&] {
-        capture.Observe({.site = Site::FeatureCommit, .geometry = 84}, [] {});
+    std::thread worker([&] {
+        capture.Observe({.thread = 2, .site = Site::AnimationUpdate}, [&] {
+            entered.count_down();
+            finish.wait();
+            capture.Observe({.thread = 2, .site = Site::HeadBatch}, [] {});
+        });
     });
+    entered.wait();
     capture.Stop();
-    capture.Observe({.site = Site::SingleDispatch}, [] {});
+    capture.Start();
+    finish.count_down();
+    worker.join();
+    capture.Observe({.thread = 1, .site = Site::SingleDispatch}, [] {});
+    capture.Stop();
     std::ostringstream output;
-    typename ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
-    return capture.TryExport(output, snapshot) &&
-           output.str().starts_with("published,4,dropped,0,overwritten,0\n") &&
-           output.str().contains(",84,") &&
-           output.str().contains(",1,1,1,") &&
-           output.str().contains(",UNKNOWN,UNKNOWN");
+    ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+    std::uint64_t epoch = 0;
+    return capture.TryExport(output, snapshot, &epoch) &&
+           snapshot.count == 2 && snapshot.dropped == 0 && epoch == 2;
+}
+
+bool ExportTraceFixtures(const char* path)
+{
+    using namespace ferf::diagnostics;
+    static Capture capture;
+    const auto exportWindow = [&](const std::string& filename) {
+        capture.Stop();
+        std::ofstream output(filename);
+        ferf::DiagnosticRing<TraceEvent, 1024>::Snapshot snapshot{};
+        return capture.TryExport(output, snapshot);
+    };
+    capture.Start();
+    if (!exportWindow(std::string(path) + ".empty.csv")) {
+        return false;
+    }
+    capture.Start();
+    capture.Observe({.thread = 7, .site = Site::AnimationUpdate, .node = 12}, [&] {
+        for (int part = 0; part < 2; ++part) {
+            // The deliberately reused shape token must not merge iterations.
+            capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [] {});
+            capture.Observe({.thread = 7, .site = Site::ResetCall1, .shape = 42}, [&] {
+                capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 84}, [] {});
+            });
+            capture.Observe({.thread = 7, .site = Site::HeadBatch, .node = 12}, [&] {
+                TraceEvent event{.thread = 7, .site = Site::BatchDispatch, .dispatchGeometry = 126,
+                    .nativeCount = 2, .nativeSnapshot = true, .indices = {1, 2}, .weights = {0.5F, 0.25F}};
+                capture.Observe(event, [] {});
+            });
+        }
+    });
+    if (!exportWindow(std::string(path) + ".events.csv")) {
+        return false;
+    }
+    capture.Start();
+    for (int call = 0; call < 600; ++call) {
+        capture.Observe({.thread = 7, .site = Site::SingleDispatch}, [] {});
+    }
+    return exportWindow(std::string(path) + ".wrapped.csv");
 }

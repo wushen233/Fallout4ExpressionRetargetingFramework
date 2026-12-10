@@ -26,6 +26,13 @@ namespace ferf
             std::uint64_t overwritten;
         };
 
+        // Caller must exclude all simultaneous readers and writers.
+        void Reset() noexcept
+        {
+            _published = 0;
+            _dropped.store(0, std::memory_order_relaxed);
+        }
+
         bool TryPush(Event a_event) noexcept
         {
             if (_lock.test_and_set(std::memory_order_acquire)) {

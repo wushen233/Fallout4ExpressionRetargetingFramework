@@ -18,6 +18,9 @@ SITE_NAMES = {
     4: "HeadBatch",
     5: "BatchDispatch",
     6: "SingleDispatch",
+    7: "AnimationUpdate",
+    8: "ForceResetUpdate",
+    9: "ResolveHeadPart",
 }
 
 
@@ -26,7 +29,7 @@ class Row:
     sequence: int
     event_id: int
     scope: int
-    parent_scope: int
+    parent_invocation: int
     nesting: int
     thread: int
     site: int
@@ -44,6 +47,10 @@ class Row:
     weights: str
     generation: str
     buffer: str
+    capture_epoch: int
+    node: str
+    dispatch_geometry: str
+    head_part: int
 
 
 def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
@@ -51,27 +58,32 @@ def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
     rows: list[Row] = []
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.reader(stream)
+        metadata = next(reader, [])
+        keys = ("schema", "capture_epoch", "published", "dropped", "overwritten")
+        if tuple(metadata[::2]) != keys or len(metadata) != 2 * len(keys):
+            raise ValueError("missing FERF trace metadata")
+        summary = {key: int(value) for key, value in zip(keys, metadata[1::2])}
+        if summary["schema"] != 2 or summary["capture_epoch"] <= 0 or min(summary.values()) < 0:
+            raise ValueError("unsupported FERF trace metadata")
         first = next(reader, [])
-        if first and first[0] == "published":
-            summary = {
-                "published": int(first[1]),
-                "dropped": int(first[3]),
-                "overwritten": int(first[5]),
-            }
-            first = next(reader, [])
-        if not first:
-            raise ValueError("missing CSV header")
-        if first[0] != "sequence":
-            raise ValueError(f"unexpected CSV header: {first[0]}")
+        expected = (
+            "sequence,event_id,scope,parent_invocation,nesting,thread,site,enter,"
+            "shape,geometry,morph_data,base,resource_arg,aux,count,flag,native_snapshot,"
+            "indices,weights,generation,buffer,capture_epoch,node,dispatch_geometry,head_part"
+        ).split(",")
+        if first != expected:
+            raise ValueError("unexpected FERF trace header")
         for values in reader:
             if len(values) != len(first):
                 raise ValueError(f"row width {len(values)} != {len(first)}")
+            if values[7] not in ("0", "1") or values[16] not in ("0", "1"):
+                raise ValueError("invalid trace boolean")
             rows.append(
                 Row(
                     sequence=int(values[0]),
                     event_id=int(values[1]),
                     scope=int(values[2]),
-                    parent_scope=int(values[3]),
+                    parent_invocation=int(values[3]),
                     nesting=int(values[4]),
                     thread=int(values[5]),
                     site=int(values[6]),
@@ -89,6 +101,10 @@ def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
                     weights=values[18],
                     generation=values[19],
                     buffer=values[20],
+                    capture_epoch=int(values[21]),
+                    node=values[22],
+                    dispatch_geometry=values[23],
+                    head_part=int(values[24]),
                 )
             )
     return summary, rows
@@ -109,35 +125,105 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     for row in ordered:
         events[row.event_id].append(row)
 
-    incomplete_event_ids = sorted(
-        event_id
-        for event_id, event_rows in events.items()
-        if not any(row.enter for row in event_rows) or not any(not row.enter for row in event_rows)
+    epoch = summary.get("capture_epoch")
+    published = summary.get("published", len(ordered))
+    overwritten = summary.get("overwritten", 0)
+    unbounded_loss = bool(
+        summary.get("dropped", 0) or
+        len(ordered) != published - overwritten or
+        any(row.sequence != index for index, row in enumerate(ordered, overwritten + 1))
     )
+    invalid_events = set()
+    for event_id, pair in events.items():
+        if len(pair) != 2:
+            invalid_events.add(event_id)
+            continue
+        enter, exit = pair
+        fields = ("thread", "site", "scope", "parent_invocation", "nesting", "capture_epoch", "head_part")
+        if (
+            not enter.enter or exit.enter or enter.sequence >= exit.sequence or
+            any(getattr(enter, field) != getattr(exit, field) for field in fields) or
+            enter.capture_epoch != epoch or enter.site not in SITE_NAMES or
+            event_id <= 0 or enter.scope <= 0 or enter.thread <= 0
+        ):
+            invalid_events.add(event_id)
+
+    overlapping_scopes = set()
+    roots_by_thread = defaultdict(list)
+    for scope, scope_rows in scopes.items():
+        root_pair = events[scope]
+        if scope not in invalid_events and len(root_pair) == 2 and root_pair[0] == scope_rows[0]:
+            roots_by_thread[root_pair[0].thread].append((root_pair[0].sequence, root_pair[1].sequence, scope))
+    for roots in roots_by_thread.values():
+        latest_exit, latest_scope = 0, 0
+        for enter, exit, scope in sorted(roots):
+            if enter < latest_exit:
+                overlapping_scopes.update((scope, latest_scope))
+            if exit > latest_exit:
+                latest_exit, latest_scope = exit, scope
+
     complete_scopes = 0
     incomplete_scopes = 0
     reset_without_batch = 0
     batch_without_reset = 0
+    update_scopes = 0
+    reset_batch_scopes = 0
+    correlated_parts = 0
+    unknown_parts = 0
     for scope, scope_rows in scopes.items():
-        enter_ids = {row.event_id for row in scope_rows if row.enter}
-        exit_ids = {row.event_id for row in scope_rows if not row.enter}
-        if enter_ids == exit_ids:
-            complete_scopes += 1
-        else:
-            incomplete_scopes += 1
+        root = scope_rows[0]
+        valid = (
+            not unbounded_loss and scope not in overlapping_scopes and root.enter and root.event_id == scope and
+            root.nesting == 0 and root.parent_invocation == 0
+        )
+        stack = []
+        for row in scope_rows:
+            if row.event_id in invalid_events or row.thread != root.thread:
+                valid = False
+                break
+            if row.enter:
+                parent = stack[-1] if stack else 0
+                if row.parent_invocation != parent or row.nesting != len(stack) or (
+                    not stack and row.event_id != scope
+                ):
+                    valid = False
+                    break
+                stack.append(row.event_id)
+            elif not stack or stack.pop() != row.event_id:
+                valid = False
+                break
 
-        reset_ids = [
-            row.event_id for row in scope_rows
-            if row.enter and row.site in (0, 1)
-        ]
-        batch_ids = [
-            row.event_id for row in scope_rows
-            if row.enter and row.site in (5, 6)
-        ]
-        if reset_ids and not batch_ids:
-            reset_without_batch += 1
-        if batch_ids and not reset_ids:
-            batch_without_reset += 1
+        if not valid or stack:
+            incomplete_scopes += 1
+            continue
+        complete_scopes += 1
+        if root.site not in (7, 8):
+            continue
+        update_scopes += 1
+        siblings = {
+            row.site for row in scope_rows
+            if row.enter and row.parent_invocation == root.event_id
+        }
+        parts = {}
+        current_part = 0
+        for row in scope_rows:
+            if not row.enter or row.parent_invocation != root.event_id:
+                continue
+            if row.site == 9 and row.head_part == row.event_id:
+                current_part = row.head_part
+                parts[row.head_part] = (row.shape, set())
+            elif row.site in (0, 1, 4):
+                anchor = parts.get(row.head_part)
+                if anchor is None or row.head_part != current_part or (row.site in (0, 1) and row.shape != anchor[0]):
+                    unknown_parts += 1
+                else:
+                    anchor[1].add(row.site)
+        correlated_parts += sum(bool(sites & {0, 1}) and 4 in sites for _, sites in parts.values())
+        reset = bool(siblings & {0, 1})
+        batch = 4 in siblings
+        reset_batch_scopes += reset and batch
+        reset_without_batch += reset and not batch
+        batch_without_reset += batch and not reset
 
     shape_to_geometry: dict[str, set[str]] = defaultdict(set)
     geometry_to_shape: dict[str, set[str]] = defaultdict(set)
@@ -164,7 +250,12 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "threads": dict(sorted(thread_counts.items())),
         "completeScopes": complete_scopes,
         "incompleteScopes": incomplete_scopes,
-        "incompleteEventIds": incomplete_event_ids,
+        "incompleteEventIds": sorted(invalid_events),
+        "captureLoss": unbounded_loss or bool(overwritten),
+        "nativeUpdateScopes": update_scopes,
+        "resetBatchScopes": reset_batch_scopes,
+        "correlatedHeadParts": correlated_parts,
+        "unknownHeadPartCalls": unknown_parts,
         "resetWithoutBatch": reset_without_batch,
         "batchWithoutReset": batch_without_reset,
         "shapeToGeometry": {key: sorted(value) for key, value in shape_to_geometry.items()},
@@ -185,8 +276,20 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("trace", type=Path)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     summary, rows = load_rows(args.trace)
+    if args.manifest:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        if (
+            manifest.get("csv") != args.trace.name or
+            manifest.get("installStatus") != "INSTALLED" or
+            not manifest.get("installedSiteMask") or
+            manifest.get("eventCount") != len(rows) or
+            manifest.get("captureEpoch") != summary["capture_epoch"] or
+            any(manifest.get(key) != summary[key] for key in ("schema", "published", "dropped", "overwritten"))
+        ):
+            parser.error("manifest does not match this FERF trace")
     result = analyze(rows, summary)
     text = json.dumps(result, indent=2)
     if args.json:

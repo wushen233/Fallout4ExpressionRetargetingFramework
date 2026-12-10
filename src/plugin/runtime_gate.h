@@ -35,6 +35,11 @@ namespace ferf::runtime
         std::uint32_t headBatchCallRva = 0;
         std::uint32_t headBatchWrapperRva = 0;
         std::array<std::uint8_t, 16> headBatchWrapperPrologue{};
+        std::uint32_t updateRva = 0;
+        std::uint32_t animationUpdateCallRva = 0;
+        std::uint32_t forceResetCallRva = 0;
+        std::uint32_t resolveHeadPartCallRva = 0;
+        std::uint32_t resolveHeadPartRva = 0;
     };
 
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;

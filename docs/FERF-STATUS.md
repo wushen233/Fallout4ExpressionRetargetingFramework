@@ -4,9 +4,10 @@
 
 FERF-02 — Native reset contract and record-batch injection validation.
 
-FERF-02R2 adds the 0.2.2 observer-capable candidate. G5-L0 loader acceptance
-passed on OG. G5-L1/L2 remain NOT RUN pending a live installation-window test.
-See [G5 test](FERF-02R2-G5-TEST.md) for the current HOLD gate.
+FERF-02R2A corrects the trace and Windows installer in the 0.2.3
+candidate. G5-L0 passed on OG with 0.2.1. The 0.2.3 default-off pass and
+G5-L1/L2 remain NOT RUN. See the [correction review](FERF-02R2A-REVIEW.md)
+and [isolated OG steps](FERF-02R2A-G5.md).
 
 ## Repository
 
@@ -19,8 +20,7 @@ See [G5 test](FERF-02R2-G5-TEST.md) for the current HOLD gate.
 - Stack: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/stack/4`
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
-The exact handoff commit is the PR head at the final FERF-01 handoff; verify it
-with `git rev-parse HEAD` on the branch.
+The current handoff commit is the exact PR head for the 0.2.3 candidate.
 
 ## Completed
 
