@@ -28,20 +28,26 @@
     }
   },
   "verified_behaviour": [
-    "reset helper commits a nonzero base into the dynamic buffer",
-    "no-reset evaluator calls accumulate",
+    "normal reset commit writes a nonzero base into the dynamic buffer with FP16 oracle match",
+    "feature reset commit writes the base and clears the tested auxiliary dwords",
+    "null-interface and null-extra-data reset early returns perform zero commits",
+    "no-reset evaluator calls accumulate; weight 0 is not neutral",
     "reset after accumulation restores the base",
-    "early-return reset leaves the dynamic buffer unchanged",
-    "weights 0, 0.375, 0.5, 0.75, 1.0 after reset",
-    "native resolved record applies once",
+    "weights 0, 0.375, 0.5, 0.75, 1.0 after reset; 0 -> 1 -> 0 returns to base",
+    "repeated reset plus evaluation is byte-identical with no drift",
+    "native primary and native plus secondary records resolve and apply",
+    "native plus synthetic custom records can be evaluated in one batch",
+    "primary ordinal 175 and secondary ordinals 176 and 254 resolve through the correct accessor",
+    "two HeadParts with the same name resolve to resource-local records",
+    "a record whose vertex domain exceeds the geometry is rejected without a position change",
     "zero native records skip the Geometry Evaluator",
-    "auxiliary selection preserves original-channel mapping in the tested case",
-    "primary record ordinal 254 applies"
+    "mixed unresolved auxiliary alignment hazard is reproduced: evaluator receives the earlier auxiliary entry"
   ],
   "unknown": [
-    "feature commit live cycle",
-    "STAT/secondary full batch behavior",
+    "live feature-commit scheduling",
+    "full real secondary-record ABI beyond the synthetic type-1 STAT path",
     "all mixed/null auxiliary combinations",
-    "runtime ownership, locks, and render submission"
+    "real fixed extra-data name, map, and resource owner",
+    "runtime ownership, locks, generation identity, and render submission"
   ]
 }
