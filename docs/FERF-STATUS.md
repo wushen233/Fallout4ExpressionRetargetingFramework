@@ -11,7 +11,8 @@ FERF-02 — Native reset contract and record-batch injection validation.
 - Development branch: `feature/ferf-02-native-record-poc`
 - Local path: `E:/Workspaces/FO4/projects/Fallout4ExpressionRetargetingFramework`
 - FERF-01 Draft PR: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/1`
-- FERF-02 Draft PR: created after the final FERF-02 push
+- FERF-02 Draft PR: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/3`
+- Stack: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/stack/4`
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
 The exact handoff commit is the PR head at the final FERF-01 handoff; verify it
