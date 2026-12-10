@@ -26,6 +26,7 @@ SITE_NAMES = {
     11: "BasisX",
     12: "BasisY",
     13: "BasisZ",
+    14: "RetargetDecode",
 }
 
 
@@ -379,6 +380,13 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "captureLoss": unbounded_loss or bool(overwritten) or bool(summary.get("lost_scopes", 0)),
         "strictWitnesses": strict_witnesses,
         "resourceWitnesses": resource_witnesses,
+        "retargetDecodeWitnesses": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
+             "parentInvocation": row.parent_invocation, "count": row.count,
+             "stride": row.resource_argument,
+             "basis": "MATCH" if row.flag == 1 else "MISMATCH"}
+            for row in ordered if row.site == 14 and row.enter and row.flag in (1, 2)
+        ],
         "qualifiedDispatchSamples": qualified_dispatches,
         "snapshotStatusCounts": dict(sorted(snapshot_statuses.items())),
         "tokenLocalOmittedChannels": dict(sorted(omitted_channels.items())),

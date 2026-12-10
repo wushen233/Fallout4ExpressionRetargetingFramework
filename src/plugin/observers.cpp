@@ -99,8 +99,13 @@ namespace ferf::diagnostics
 
         void OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept
         {
-            retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride);
-            g_dynamicCopy(a_source, a_destination, a_count, a_stride);
+            g_capture.Observe({.thread = GetCurrentThreadId(), .site = Site::RetargetDecode,
+                .base = reinterpret_cast<std::uintptr_t>(a_source), .resourceArgument = a_stride,
+                .count = a_count}, [&] {
+                    g_dynamicCopy(a_source, a_destination, a_count, a_stride);
+                }, [&](TraceEvent& entry) {
+                    entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride);
+                });
         }
 
         void Snapshot(TraceEvent& event, const std::uint32_t* indices, const float* weights) noexcept
@@ -137,9 +142,10 @@ namespace ferf::diagnostics
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
                 .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
             g_capture.Observe(event, [&] {
-                retarget::BeginUpdate(node);
+                const bool admitted = g_capture.HasActiveFrame();
+                if (admitted) { retarget::BeginUpdate(node); }
                 g_update(node, flag);
-                retarget::EndUpdate();
+                if (admitted) { retarget::EndUpdate(); }
             });
         }
         ResetHelperFn g_resetHelper = nullptr;

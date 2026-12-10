@@ -59,7 +59,7 @@ namespace ferf::retarget
         const void* a_source,
         std::size_t a_sourceStride,
         std::size_t a_count) noexcept;
-    void OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept;
+    std::uint8_t OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept;
 
     void BeginDispatch(
         void* a_morphData,

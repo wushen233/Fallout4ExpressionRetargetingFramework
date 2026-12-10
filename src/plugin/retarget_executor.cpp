@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <mutex>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -129,6 +130,7 @@ namespace ferf::retarget
             LockFn acquireGeometry = nullptr;
             UnlockFn releaseGeometry = nullptr;
             BindingTokens binding;
+            std::mutex bindingMutex;
             std::uint32_t stableUpdates = 0;
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
@@ -167,6 +169,7 @@ namespace ferf::retarget
         };
 
         Runtime g_runtime;
+        inline thread_local unsigned t_updateDepth = 0;
         inline thread_local UpdateState t_update;
         inline thread_local DispatchState t_dispatch;
 
@@ -270,15 +273,18 @@ namespace ferf::retarget
             void* a_node, void* a_geometry, void* a_morphData,
             std::uintptr_t a_table, std::uint32_t a_primaryCount, std::uintptr_t a_record) noexcept
         {
+            const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
+            if (!lock) { return false; }
             auto& binding = g_runtime.binding;
-            if (!binding.actorNode) {
+            if (binding.actorNode != a_node || binding.geometry != a_geometry ||
+                binding.morphData != a_morphData || binding.table != a_table ||
+                binding.primaryCount != a_primaryCount || binding.record != a_record) {
                 binding = { a_node, a_geometry, a_morphData, a_table, a_primaryCount, a_record };
                 g_runtime.stableUpdates = 1;
-                return false;
+            } else if (g_runtime.stableUpdates < g_runtime.config.minimumStableUpdates) {
+                ++g_runtime.stableUpdates;
             }
-            return binding.actorNode == a_node && binding.geometry == a_geometry &&
-                binding.morphData == a_morphData && binding.table == a_table &&
-                binding.primaryCount == a_primaryCount && binding.record == a_record;
+            return g_runtime.stableUpdates >= g_runtime.config.minimumStableUpdates;
         }
 
         bool ReadTable(void* a_morphData, std::uintptr_t& a_table, std::uint32_t& a_primaryCount,
@@ -416,38 +422,11 @@ namespace ferf::retarget
             }
             float scale = 0.0F;
             if (!ReadRaw(a_record + 0x28, scale) ||
-                std::fabs(scale - g_runtime.assetRecord->scale) > 1e-12F) {
+                !std::isfinite(scale) || scale != g_runtime.assetRecord->scale) {
                 return false;
             }
             const auto geometry = static_cast<RE::BSTriShape*>(a_geometry);
             return geometry && geometry->numVertices == g_runtime.asset.vertexCount;
-        }
-
-        bool PreflightBasis(void* a_geometry) noexcept
-        {
-            if (!a_geometry || !g_runtime.acquireGeometry || !g_runtime.releaseGeometry ||
-                !t_update.basisValid || t_update.basisMask != 7 ||
-                t_update.basisStride < 6 || t_update.basisStride > 60) {
-                return false;
-            }
-            auto* dynamic = static_cast<std::uint8_t*>(g_runtime.acquireGeometry(a_geometry));
-            if (!dynamic) {
-                return false;
-            }
-            bool equal = true;
-            for (std::size_t vertex = 0; vertex < g_runtime.asset.vertexCount && equal; ++vertex) {
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                    std::uint16_t actual = 0;
-                    if (!ReadBytes(reinterpret_cast<std::uintptr_t>(dynamic + vertex * t_update.basisStride + axis * 2),
-                            &actual, sizeof(actual)) ||
-                        actual != t_update.basisExpected[vertex * 3 + axis]) {
-                        equal = false;
-                        break;
-                    }
-                }
-            }
-            g_runtime.releaseGeometry(a_geometry);
-            return equal;
         }
 
         bool ReadBaseDirectoryFile(const std::string& a_relative, std::vector<std::uint8_t>& a_bytes) noexcept
@@ -687,18 +666,13 @@ namespace ferf::retarget
             a_config.sourceChannelName, g_runtime.sourceChannel,
             runtime::BackendName(a_backend), a_config.targetActorFormId,
             a_config.targetShapeName.empty() ? "UNIQUE_VERTEX_DOMAIN" : a_config.targetShapeName);
-        if (a_config.write) {
-            g_runtime.status.writeEligible = a_config.minimumStableUpdates > 0;
-            g_runtime.status.reason = g_runtime.status.writeEligible ?
-                "gates armed for live verification" : "MinimumStableUpdates is zero";
-        } else {
-            g_runtime.status.reason = "shadow-only";
-        }
+        g_runtime.status.reason = "shadow-only; proxy writes locked";
         return g_runtime.status;
     }
 
     void BeginUpdate(void* a_node) noexcept
     {
+        if (++t_updateDepth != 1) { return; }
         t_update = {};
         t_dispatch = {};
         if (!g_runtime.status.configured) {
@@ -714,12 +688,14 @@ namespace ferf::retarget
 
     void EndUpdate() noexcept
     {
+        if (--t_updateDepth != 0) { return; }
         t_dispatch = {};
         t_update = {};
     }
 
     void BeginPart(void* a_shape) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         if (!t_update.active || !t_update.target || !a_shape) {
             return;
         }
@@ -754,6 +730,7 @@ namespace ferf::retarget
 
     void OnReset(void* a_shape) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         if (t_update.target && t_update.currentShape && a_shape == t_update.currentShape) {
             t_update.resetEntered = true;
             t_update.basisValid = false;
@@ -766,12 +743,14 @@ namespace ferf::retarget
 
     void OnCommitBegin(void* a_geometry) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         t_update.commitOpen = t_update.target && t_update.currentShape && a_geometry == t_update.currentShape;
         t_update.commitObserved = t_update.commitOpen;
     }
 
     void OnCommitReturn(void* a_geometry) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         if (t_update.commitOpen && a_geometry == t_update.currentShape) {
             t_update.commitReturned = true;
             t_update.basisValid = !t_update.basisMismatch && t_update.basisMask == 7 &&
@@ -788,6 +767,7 @@ namespace ferf::retarget
         std::size_t a_sourceStride,
         std::size_t a_count) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         if (!t_update.commitOpen || a_axis > 2 || !g_runtime.status.assetValid ||
             a_count != g_runtime.assetVertexCount || a_sourceStride != 12 ||
             a_destinationStride < 6 || a_destinationStride > 60 || a_destinationStride % 2 != 0 ||
@@ -808,11 +788,11 @@ namespace ferf::retarget
         for (std::size_t vertex = 0; vertex < a_count; ++vertex) {
             float expectedSource = 0.0F;
             std::uint16_t actual = 0;
-            if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_source) + vertex * a_sourceStride,
-                    &expectedSource, sizeof(expectedSource)) ||
-                !ReadBytes(reinterpret_cast<std::uintptr_t>(a_destination) + vertex * a_destinationStride,
-                    &actual, sizeof(actual)) ||
-                !std::isfinite(expectedSource) || actual != PackOgBasis(expectedSource)) {
+            std::memcpy(&expectedSource, static_cast<const std::uint8_t*>(a_source) + vertex * a_sourceStride,
+                sizeof(expectedSource));
+            std::memcpy(&actual, static_cast<const std::uint8_t*>(a_destination) + vertex * a_destinationStride,
+                sizeof(actual));
+            if (!std::isfinite(expectedSource) || actual != PackOgBasis(expectedSource)) {
                 t_update.basisMismatch = true;
                 return;
             }
@@ -821,26 +801,25 @@ namespace ferf::retarget
         t_update.basisMask |= 1u << a_axis;
     }
 
-    void OnDynamicCopy(void* a_source, void*, std::uint32_t a_count, std::uint32_t a_stride) noexcept
+    std::uint8_t OnDynamicCopy(void* source, void*, std::uint32_t count, std::uint32_t stride) noexcept
     {
-        if (!t_dispatch.active || !t_dispatch.injected || !t_update.basisValid ||
-            a_count != g_runtime.assetVertexCount || a_stride < 6 || a_stride > 60) {
-            return;
+        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.evaluatorCalled ||
+            !t_update.basisValid) {
+            return 0;
         }
-        for (std::size_t vertex = 0; vertex < a_count; ++vertex) {
-            std::uint16_t actual[3]{};
-            if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_source) + vertex * a_stride,
-                    actual, sizeof(actual))) {
-                g_runtime.stickyWriteDisabled.store(true);
-                return;
-            }
-            for (std::size_t axis = 0; axis < 3; ++axis) {
-                if (actual[axis] != t_update.basisExpected[vertex * 3 + axis]) {
-                    g_runtime.stickyWriteDisabled.store(true);
-                    return;
-                }
+        if (reinterpret_cast<std::uintptr_t>(source) != t_update.basisBase ||
+            count != g_runtime.assetVertexCount || stride != t_update.basisStride) {
+            return 2;
+        }
+        const auto* positions = static_cast<const std::uint8_t*>(source);
+        for (std::size_t vertex = 0; vertex < count; ++vertex) {
+            std::array<std::uint16_t, 3> packed{};
+            std::memcpy(packed.data(), positions + vertex * stride, sizeof(packed));
+            if (!std::equal(packed.begin(), packed.end(), t_update.basisExpected.begin() + vertex * 3)) {
+                return 2;
             }
         }
+        return 1;
     }
 
     void BeginDispatch(
@@ -850,6 +829,7 @@ namespace ferf::retarget
         const float* a_weights,
         void* a_geometry) noexcept
     {
+        if (t_updateDepth != 1) { return; }
         t_dispatch = {};
         if (!t_update.target || t_update.targetAmbiguous || !t_update.currentShape ||
             a_geometry != t_update.currentShape ||
@@ -861,9 +841,18 @@ namespace ferf::retarget
         t_dispatch.morphData = a_morphData;
         t_dispatch.geometry = a_geometry;
         t_dispatch.inputCount = a_count;
-        for (std::uint32_t input = 0; input < std::min(a_count, kNativeChannelCount); ++input) {
+        if (a_count > kNativeChannelCount || !a_indices || !a_weights) {
+            t_dispatch = {};
+            return;
+        }
+        for (std::uint32_t input = 0; input < a_count; ++input) {
             const auto channel = a_indices ? a_indices[input] : kNativeChannelCount;
-            if (channel < kNativeChannelCount && std::isfinite(a_weights[input]) && a_weights[input] > 0.0F) {
+            if (channel >= kNativeChannelCount || t_dispatch.sourcePresent[channel] ||
+                !std::isfinite(a_weights[input]) || a_weights[input] < 0.0F || a_weights[input] > 1.0F) {
+                t_dispatch = {};
+                return;
+            }
+            {
                 t_dispatch.sourceWeights[channel] = a_weights[input];
                 t_dispatch.sourcePresent[channel] = true;
             }
@@ -886,12 +875,7 @@ namespace ferf::retarget
             a_geometry, g_runtime.asset.vertexCount, g_runtime.asset.topologyHash, topology);
         t_dispatch.bindingStable = TokenMatches(
             t_update.node, a_geometry, a_morphData, table, primaryCount, t_dispatch.proxyRecord);
-        if (t_dispatch.bindingStable) {
-            ++g_runtime.stableUpdates;
-        } else {
-            g_runtime.stableUpdates = 1;
-        }
-        t_dispatch.bindingStable = g_runtime.stableUpdates >= g_runtime.config.minimumStableUpdates;
+
     }
 
     bool TryEvaluator(
@@ -900,9 +884,10 @@ namespace ferf::retarget
         const void* a_auxiliary,
         const float* a_weights,
         void* a_geometry,
-        EvaluatorFn a_evaluator) noexcept
+        EvaluatorFn) noexcept
     {
-        if (!t_dispatch.active || !t_dispatch.target || a_geometry != t_dispatch.geometry) {
+        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || a_geometry != t_dispatch.geometry ||
+            runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend) {
             return false;
         }
         if (t_dispatch.evaluatorCalled) {
@@ -969,59 +954,12 @@ namespace ferf::retarget
         g_runtime.lastRecordCount.store(plan.count);
         g_runtime.lastProxyWeightBits.store(
             static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight)));
-        if (!t_dispatch.topologyMatch) {
-            return false;
-        }
-        if (!g_runtime.config.write || !g_runtime.status.writeEligible ||
-            g_runtime.stableUpdates < g_runtime.config.minimumStableUpdates) {
-            return false;
-        }
-
-        std::array<std::uintptr_t, RetargetPlan::kCapacity> mergedRecords{};
-        std::array<float, RetargetPlan::kCapacity> mergedWeights{};
-        std::array<std::uintptr_t, RetargetPlan::kCapacity> mergedAuxiliary{};
-        for (std::size_t index = 0; index < plan.count; ++index) {
-            mergedRecords[index] = plan.records[index].recordAddress;
-            mergedWeights[index] = plan.records[index].weight;
-        }
-        if (!PreflightBasis(a_geometry)) {
-            g_runtime.stickyWriteDisabled.store(true);
-            ++g_runtime.rejectedPlans;
-            return false;
-        }
-        t_dispatch.injected = true;
-        a_evaluator(
-            static_cast<std::uint32_t>(plan.count),
-            mergedRecords.data(),
-            a_auxiliary ? mergedAuxiliary.data() : nullptr,
-            mergedWeights.data(),
-            a_geometry);
-        g_runtime.mergedExecutions.fetch_add(1);
-        return true;
+        return false;
     }
 
-    void EndDispatch(EvaluatorFn a_evaluator) noexcept
+    void EndDispatch(EvaluatorFn) noexcept
     {
-        if (t_dispatch.active && t_dispatch.target && !t_dispatch.evaluatorCalled &&
-            t_dispatch.resolved.tableValid && t_dispatch.resolved.count == 0 &&
-            t_dispatch.proxy.state == ProxyInputState::Positive &&
-            t_dispatch.proxy.weight > 0.0F && t_dispatch.proxyRecord &&
-            t_update.resetEntered && t_update.commitReturned && t_update.basisValid &&
-            !g_runtime.stickyWriteDisabled.load()) {
-            g_runtime.shadowPlans.fetch_add(1);
-            g_runtime.lastRecordCount.store(1);
-            g_runtime.lastProxyWeightBits.store(
-                static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight)));
-            if (g_runtime.config.write && g_runtime.status.writeEligible &&
-                g_runtime.stableUpdates >= g_runtime.config.minimumStableUpdates &&
-                t_dispatch.topologyMatch && PreflightBasis(t_dispatch.geometry)) {
-                std::array<std::uintptr_t, 1> records{ t_dispatch.proxyRecord };
-                std::array<float, 1> weights{ t_dispatch.proxy.weight };
-                t_dispatch.zeroFallback = true;
-                a_evaluator(1, records.data(), nullptr, weights.data(), t_dispatch.geometry);
-                g_runtime.zeroNativeExecutions.fetch_add(1);
-            }
-        }
+        if (t_updateDepth != 1) { return; }
         t_dispatch = {};
     }
 
@@ -1032,12 +970,12 @@ namespace ferf::retarget
 
     bool WriteActive() noexcept
     {
-        return g_runtime.config.write && g_runtime.status.writeEligible &&
-            !g_runtime.stickyWriteDisabled.load();
+        return false;
     }
 
     void WriteManifest(std::ostream& a_output)
     {
+        const std::lock_guard lock(g_runtime.bindingMutex);
         a_output << "  \"retarget\": {\n"
                  << "    \"configured\": " << (g_runtime.status.configured ? "true" : "false") << ",\n"
                  << "    \"assetValid\": " << (g_runtime.status.assetValid ? "true" : "false") << ",\n"
@@ -1045,7 +983,8 @@ namespace ferf::retarget
                  << "    \"writeEligible\": " << (g_runtime.status.writeEligible ? "true" : "false") << ",\n"
                  << "    \"stickyWriteDisabled\": " << (g_runtime.stickyWriteDisabled.load() ? "true" : "false") << ",\n"
                  << "    \"stableUpdates\": " << g_runtime.stableUpdates << ",\n"
-                 << "    \"shadowPlans\": " << g_runtime.shadowPlans.load() << ",\n"
+                 << "    \"qualifiedShadowPlans\": 0,\n"
+                 << "    \"candidateShadowPlans\": " << g_runtime.shadowPlans.load() << ",\n"
                  << "    \"mergedExecutions\": " << g_runtime.mergedExecutions.load() << ",\n"
                  << "    \"zeroNativeExecutions\": " << g_runtime.zeroNativeExecutions.load() << ",\n"
                  << "    \"rejectedPlans\": " << g_runtime.rejectedPlans.load() << ",\n"
