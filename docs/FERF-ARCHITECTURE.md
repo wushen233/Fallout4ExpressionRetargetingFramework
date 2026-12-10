@@ -24,7 +24,7 @@ Runtime ABI boundary
 Native backend (future)
   resource-local MorphRecord resolver
   native record batch
-  stable-basis reset (mandatory)
+  verified native reset/commit before evaluation
   native Geometry Evaluator
        |
        v
@@ -90,11 +90,12 @@ No profile is derived from another profile by offset arithmetic.
 
 ## 6. Diagnostic plugin
 
-`FERF.dll` is a fail-closed diagnostic shell in FERF-01:
+`FERF.dll` is a fail-closed diagnostic shell through FERF-02:
 
 - selects only OG 1.10.163 or AE 1.11.240;
 - verifies the ApplyMorphs prologue and both CALL targets;
-- installs a read-only dispatcher observer only when explicitly enabled;
+- installs read-only dispatcher/reset/commit observers only when explicitly
+  enabled;
 - records call counts and count ranges without formatting per frame;
 - never reads or writes expression arrays, FOD vertices, or dynamic vertices.
 
@@ -102,7 +103,7 @@ The hook is default-off. Runtime acceptance has not been performed.
 
 ## 7. Safety boundaries
 
-FERF-01 does not:
+FERF-02 does not:
 
 - modify native expression arrays;
 - modify TESNPC morph sliders;

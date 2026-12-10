@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "phase": "FERF-02",
+  "evidence": "VERIFIED_OFFLINE",
+  "cases_per_image": 9,
+  "weight_subcases_per_image": 5,
+  "images": {
+    "og-de0d932e": {
+      "sha256": "de0d932e3d66d61619c36a2f47678964e1ab7ee4840e7be57b37c0f15c0d5bd1",
+      "passed": 9,
+      "failed": 0
+    },
+    "ae-fdcef37": {
+      "sha256": "fdcef37ac1230af6d0b0050eb2142b139ef3a867b37b9211fb6edfcc646072f8",
+      "passed": 9,
+      "failed": 0
+    },
+    "ae-061c1ab3": {
+      "sha256": "061c1ab3738612dbc46d748f02c27795a1003501c90c15d1e649d8a07fcbbb4e",
+      "passed": 9,
+      "failed": 0
+    }
+  },
+  "verified_behaviour": [
+    "reset helper commits a nonzero base into the dynamic buffer",
+    "no-reset evaluator calls accumulate",
+    "reset after accumulation restores the base",
+    "early-return reset leaves the dynamic buffer unchanged",
+    "weights 0, 0.375, 0.5, 0.75, 1.0 after reset",
+    "native resolved record applies once",
+    "zero native records skip the Geometry Evaluator",
+    "auxiliary selection preserves original-channel mapping in the tested case",
+    "primary record ordinal 254 applies"
+  ],
+  "unknown": [
+    "feature commit live cycle",
+    "STAT/secondary full batch behavior",
+    "all mixed/null auxiliary combinations",
+    "runtime ownership, locks, and render submission"
+  ]
+}

@@ -2,15 +2,16 @@
 
 ## Current stage
 
-FERF-01 — Foundation and dual-runtime native expression research.
+FERF-02 — Native reset contract and record-batch injection validation.
 
 ## Repository
 
 - Public: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework`
 - Default branch: `main`
-- Development branch: `feature/ferf-01-foundation`
+- Development branch: `feature/ferf-02-native-record-poc`
 - Local path: `E:/Workspaces/FO4/projects/Fallout4ExpressionRetargetingFramework`
-- Draft PR: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/1`
+- FERF-01 Draft PR: `https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/pull/1`
+- FERF-02 Draft PR: created after the final FERF-02 push
 - CI: `.github/workflows/ci.yml`, green at the last verified HEAD
 
 The exact handoff commit is the PR head at the final FERF-01 handoff; verify it
@@ -42,29 +43,33 @@ with `git rev-parse HEAD` on the branch.
   normal/tangent updates.
 - LMML is body-only and explicitly refuses `BSDynamicTriShape`; it does not
   prove a head morph path.
+- FERF-02 reset chain verified on OG, installed AE, and AE local copy.
+- Reset/commit/evaluator oracle: 27/27 cases pass across three images.
+- Zero native records skip the inner Geometry Evaluator.
+- Auxiliary selection for resolved channels preserved in the tested case.
+- Resource-local `MorphCatalog` and `BatchPlanner` implemented.
+- Default-off reset/commit/batch observers added to the diagnostic plugin.
 
 ## Current research focus
 
-- Locate the native dynamic-vertex reset point, or design an explicit stable
-  basis restoration/delta-tracking scheme.
-- Auxiliary-record semantics in the Geometry Evaluator.
-- HeadMorphLimit offline reproduction and its actual hash gate.
-- TRIEMF/HeadMorphLimit hook ownership and shared bridge design.
+- Runtime resource ownership and Geometry Identity under a live process.
+- Full auxiliary null/unresolved alignment contract.
+- Read-only in-game diagnostic validation.
+- Shared dispatch bridge design with TRIEMF.
 
 ## Blockers
 
-1. The Geometry Evaluator is additive: it reads and rewrites the current
-   dynamic buffer. Weight 0 is not neutral and repeated direct calls accumulate.
-   The native reset point outside the evaluator has not been located.
+1. The reset point is located and offline-verified, but live scheduler, lock,
+   resource ownership, and generation identity remain unproven.
 2. No local Address Library database was available; assembly-level RVAs are
    verified, Address Library IDs are UNKNOWN.
 3. Runtime validation of the diagnostic plugin has not been performed.
-4. The historical AE hash `fdcef37…` is not reproducible; local AE identity is
-   `061c1ab3…`.
+4. The installed AE image is `fdcef37…`; the FERF-01 local copy is
+   `061c1ab3…`. Both are 1.11.240 and pass the same offline cases.
 
 ## Verified facts
 
-- OG `de0d932…`, AE `061c1ab3…`.
+- OG `de0d932…`, installed AE `fdcef37…`, local AE copy `061c1ab3…`.
 - 54-channel order is identical on both runtimes.
 - Batch wrapper filters weights to `(0, 1]`.
 - Batch capacity is 54 indices and 54 weights.
@@ -75,6 +80,10 @@ with `git rev-parse HEAD` on the branch.
 - The OG Geometry Evaluator's normal path is additive, not absolute.
 - Direct weight sequence 0 -> 1 -> 0 produced 0 -> 1 -> 1; repeated weight 1
   reached 2 and 3.
+- Reset before evaluation returns the dynamic buffer to a nonzero base.
+- No-reset sequence accumulates; reset after accumulation restores the base.
+- Early-return reset leaves the dynamic buffer unchanged.
+- Native ApplyMorphs with zero resolved records skips the inner evaluator.
 
 ## Unverified assumptions
 
@@ -87,5 +96,5 @@ with `git rev-parse HEAD` on the branch.
 
 ## Next stage
 
-FERF-02 starts only after the stable-basis oracle and the reference/hook audit
-are reviewable. No production retargeting claim is made before that gate.
+FERF-03 starts only after G4/G5 diagnostic and resource-identity validation.
+No production retargeting claim is made before that gate.

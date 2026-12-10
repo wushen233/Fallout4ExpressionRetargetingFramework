@@ -1,5 +1,8 @@
 # FERF-01 — Native FaceGen Expression Pipeline
 
+> FERF-02 update: reset/commit sites and offline execution are documented in
+> `FERF-02-RESET-CONTRACT.md` and `FERF-02-DUAL-RUNTIME-ORACLE.md`.
+
 Evidence: **VERIFIED_STATIC** for the AE batch path and both runtime dispatch
 functions; **HISTORICAL / UNKNOWN** where explicitly marked.
 
@@ -95,8 +98,7 @@ The following are not proven in FERF-01:
 ## 7. Verified geometry caution
 
 The Geometry Evaluator is additive: it reads `geometry+0x180`, adds the weighted
-DIFF, and writes back. Weight 0 is not a reset. See
-`FERF-01-STABLE-BASIS.md`. The unlocated native reset point is now the top
-pipeline question, above the speech/emotion blend order.
+DIFF, and writes back. Weight 0 is not a reset. The native reset point has now
+been located in the head-part update loop; see `FERF-02-RESET-CONTRACT.md`.
 
 These are FERF-02/03 questions and must not be guessed from field names.

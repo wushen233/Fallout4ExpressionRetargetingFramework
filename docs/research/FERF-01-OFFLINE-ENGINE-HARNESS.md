@@ -1,5 +1,8 @@
 # FERF-01 — Offline Engine Harness
 
+> FERF-02 update: the dual-runtime reset/evaluator oracle is documented in
+> `FERF-02-DUAL-RUNTIME-ORACLE.md`.
+
 ## Goal
 
 Execute the real native evaluator machine code in Unicorn with a synthetic

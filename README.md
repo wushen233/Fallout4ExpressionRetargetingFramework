@@ -5,8 +5,8 @@ mapping, and extended FaceGen animation evaluation in Fallout 4.
 
 ## Status
 
-`FERF-01` — foundation and dual-runtime research. This repository is not a
-functional expression retargeting plugin yet. Do not deploy it as a gameplay
+`FERF-02` — native reset contract and record-batch POC. This repository is not
+a functional expression retargeting plugin yet. Do not deploy it as a gameplay
 feature.
 
 ## Supported runtimes
@@ -35,12 +35,24 @@ FERF-01 does not modify native expression arrays, TESNPC morph sliders, FOD
 vertices, or dynamic triangle vertices, and does not call an unverified geometry
 evaluator.
 
+## FERF-02 scope
+
+- Independently verify the OG/AE dynamic-vertex reset chain.
+- Execute the real reset helper, commit helpers, DIFF evaluator, and native
+  ApplyMorphs resolution in the Unicorn oracle.
+- Add a resource-local MorphCatalog and BatchPlanner.
+- Extend the default-off diagnostic with reset/commit/batch observation.
+
+FERF-02 does not install a write-capable production hook or claim in-game
+success.
+
 ## Documents
 
 - `docs/FERF-STATUS.md` — current branch, evidence, blockers
 - `docs/FERF-ARCHITECTURE.md` — layering and safety boundaries
 - `docs/FERF-ROADMAP.md` — FERF-01 through FERF-08
 - `docs/FERF-01-ACCEPTANCE.md` — criterion-by-criterion status
+- `docs/FERF-02-ACCEPTANCE.md` — WIP gate status
 - `docs/research/` — independent binary, pipeline, ABI, and reference audits
 
 ## Layout
