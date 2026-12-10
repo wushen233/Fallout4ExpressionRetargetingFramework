@@ -19,8 +19,8 @@ linking and DLL identity checks before any experimental package is accepted.
   alongside the binary, not merely an unpinned repository homepage.
 - Exact build and dependency identities, including CommonLibF4,
   commonlib-shared, DearModdingUI-API and the actual resolved spdlog
-  source/version/configuration. The standalone profile explicitly turns
-  off the five optional commonlib packages.
+  source/version/configuration. The standalone profile uses a clean configuration and the pinned upstream's
+  default-off five optional commonlib packages.
 
 ## Current boundary
 
@@ -34,3 +34,8 @@ dependency inventory have been checked. Do not publish Bethesda binaries,
 Shinano TRI/NIF, other third-party game assets, saves, or MO2 profiles.
 These remain local to the owner. A verified remote build is not a live
 game test, and does not authorize proxy writes.
+
+The second standalone run reached configuration after validating all three
+pinned Git revisions, but xmake rejected the optional CommonLib arguments
+before registering the conditional subproject. The explicit standalone root
+now opts in at initial parsing; use a clean configuration and upstream defaults.

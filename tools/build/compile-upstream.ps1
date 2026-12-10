@@ -40,7 +40,12 @@ Push-Location $project
 try {
     if (@(git status --porcelain --ignore-submodules=none).Count -ne 0) { throw "FERF checkout must be clean." }
     $commit = (git rev-parse HEAD).Trim()
-    xmake f -y -m releasedbg -a x64 --toolchain=msvc --ferf_build_plugin=y --commonlib_ini=n --commonlib_json=n --commonlib_toml=n --commonlib_xbyak=n --commonlib_random=n
+    # A fresh configuration uses the pinned upstream's false defaults for
+    # commonlib_ini/json/toml/xbyak/random. Do not pass subproject options
+    # before xmake has loaded their definitions.
+    xmake f -c -y -m releasedbg -a x64 --toolchain=msvc --ferf_build_plugin=y
+    xmake show -t FERF
+    xmake show -t commonlib-shared
     xmake build -y FERF
     $dll = Join-Path $project "data/F4SE/Plugins/FERF.dll"
     if (-not (Test-Path $dll -PathType Leaf)) { throw "FERF.dll not produced." }

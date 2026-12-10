@@ -12,7 +12,7 @@ add_cxxflags("/utf-8", { force = true, tools = { "msvc", "clang-cl" } })
 option("ferf_build_plugin")
     set_default(false)
     set_showmenu(true)
-    set_description("Build the F4SE diagnostic plugin (local FO4 workspace only)")
+    set_description("Build the F4SE diagnostic plugin")
 option_end()
 
 target("ferf_core")
@@ -30,8 +30,12 @@ target("ferf_tests")
     add_includedirs("include")
     set_group("FERF")
 
-if has_config("ferf_build_plugin") then
-    local commonlibf4_path = os.getenv("FERF_COMMONLIBF4_ROOT")
+-- The explicit standalone root is also a build opt-in. Include its options
+-- on the first config parse, rather than relying on a cached ferf_build_plugin.
+local upstream_root = os.getenv("FERF_COMMONLIBF4_ROOT")
+local standalone = upstream_root and upstream_root ~= ""
+if has_config("ferf_build_plugin") or standalone then
+    local commonlibf4_path = upstream_root
     if commonlibf4_path and commonlibf4_path ~= "" then
         -- Standalone compile check against an explicitly selected upstream clone.
         commonlibf4_path = path.absolute(commonlibf4_path)
