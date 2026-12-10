@@ -1,0 +1,47 @@
+#pragma once
+
+#include <cstdint>
+#include <locale>
+#include <ostream>
+#include <string_view>
+
+namespace ferf::diagnostics
+{
+    struct RetargetManifestSnapshot
+    {
+        bool configured = false;
+        bool assetValid = false;
+        bool shadowReady = false;
+        bool stickyWriteDisabled = false;
+        std::uint32_t stableUpdates = 0;
+        std::uint64_t candidateShadowPlans = 0;
+        std::uint64_t mergedExecutions = 0;
+        std::uint64_t zeroNativeExecutions = 0;
+        std::uint64_t rejectedPlans = 0;
+        std::uint64_t lastRecordCount = 0;
+        std::uint64_t lastProxyWeightBits = 0;
+    };
+
+    // Final root property and root close are serialized together. This exact
+    // production path is also exercised by the C++ fixture exporter.
+    inline void WriteRetargetManifestTail(std::ostream& out, const RetargetManifestSnapshot& s)
+    {
+        out.imbue(std::locale::classic());
+        out << std::dec
+            << "  \"retarget\": {\n"
+            << "    \"configured\": " << (s.configured ? "true" : "false") << ",\n"
+            << "    \"assetValid\": " << (s.assetValid ? "true" : "false") << ",\n"
+            << "    \"shadowReady\": " << (s.shadowReady ? "true" : "false") << ",\n"
+            << "    \"writeEligible\": false,\n"
+            << "    \"stickyWriteDisabled\": " << (s.stickyWriteDisabled ? "true" : "false") << ",\n"
+            << "    \"stableUpdates\": " << s.stableUpdates << ",\n"
+            << "    \"qualifiedShadowPlans\": 0,\n"
+            << "    \"candidateShadowPlans\": " << s.candidateShadowPlans << ",\n"
+            << "    \"mergedExecutions\": " << s.mergedExecutions << ",\n"
+            << "    \"zeroNativeExecutions\": " << s.zeroNativeExecutions << ",\n"
+            << "    \"rejectedPlans\": " << s.rejectedPlans << ",\n"
+            << "    \"lastRecordCount\": " << s.lastRecordCount << ",\n"
+            << "    \"lastProxyWeightBits\": " << s.lastProxyWeightBits << "\n"
+            << "  }\n}\n";
+    }
+}

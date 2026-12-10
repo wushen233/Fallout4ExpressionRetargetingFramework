@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -21,6 +22,12 @@ def traces(tmp_path_factory):
         pytest.skip("set FERF_TEST_EXE to the built C++ test runner")
     prefix = tmp_path_factory.mktemp("ferf") / "trace"
     subprocess.run([executable, "--export-trace-fixtures", str(prefix)], check=True)
+    manifest = json.loads(Path(f"{prefix}.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema"] == 3
+    assert manifest["retarget"]["configured"] is True
+    assert manifest["retarget"]["candidateShadowPlans"] == 7
+    assert manifest["retarget"]["writeEligible"] is False
+    assert manifest["retarget"]["qualifiedShadowPlans"] == 0
     return {variant: load_rows(Path(f"{prefix}.{variant}.csv")) for variant in ("empty", "events", "full", "filtered", "invalid")}
 
 
@@ -39,6 +46,13 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["strictWitnesses"]) == 2
     assert len(result["resourceWitnesses"]) == 2
     assert len(result["retargetDecodeWitnesses"]) == 2
+    assert len(result["retargetDecodeAttempts"]) == 2
+    assert all(w["explicitScopedDomain"] and not w["identityQualified"] for w in result["retargetDecodeWitnesses"])
+    assert result["targetUpdateWitnesses"][0]["selection"] == "NODE_MISMATCH"
+    assert result["targetUpdateWitnesses"][0]["queriedFaceNode"] == "99"
+    assert len(result["targetPartWitnesses"]) == 2
+    assert all(w["shapeName"] == "head" and w["domainMatch"] and not w["nodeMatch"]
+               for w in result["targetPartWitnesses"])
     assert len(result["retargetPlanWitnesses"]) == 2
     assert all(not witness["qualified"] for witness in result["retargetPlanWitnesses"])
     assert all(row["basisFirstVertexMatches"] and row["nonnullEvaluatorAuxSlots"] == 1
@@ -77,6 +91,9 @@ def test_adversarial_trace_integrity(traces, edit):
     assert result["incompleteScopes"] == 1
     assert result["retargetDecodeWitnesses"] == []
     assert result["retargetPlanWitnesses"] == []
+    assert result["targetUpdateWitnesses"] == []
+    assert result["targetPartWitnesses"] == []
+    assert result["retargetDecodeAttempts"] == []
     assert result["correlatedHeadParts"] == 0
 
 
@@ -113,3 +130,12 @@ def test_cpp_sparse_shadow_replay():
     result = subprocess.run([executable, "--replay-shadow"], input="2 2 0.25 17 0.5\n1 17 0.5\n1 2 0\n0\n",
                             text=True, capture_output=True, check=True)
     assert result.stdout.split() == ["4", "1", "2", "1"]
+
+
+def test_decode_domain_rejection_is_not_a_qualified_witness(traces):
+    metadata, original = traces["events"]
+    rows = [replace(row, dispatch_geometry="999") if row.site == 14 else row for row in original]
+    result = analyze(rows, metadata)
+    assert result["completeScopes"] == 1
+    assert len(result["retargetDecodeAttempts"]) == 2
+    assert result["retargetDecodeWitnesses"] == []

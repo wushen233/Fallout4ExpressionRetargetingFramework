@@ -267,8 +267,7 @@ namespace ferf::diagnostics
                  << "  \"full\": " << (snapshot.full ? "true" : "false") << ",\n"
                  << "  \"durationMs\": " << g_config.captureDurationMs << ",\n"
                  << "  \"geometryFilter\": \"" << g_config.captureGeometry << "\",\n";
-        retarget::WriteManifest(manifest);
-        manifest << "}\n";
+        WriteRetargetManifestTail(manifest, retarget::ManifestSnapshot());
         manifest.close();
         if (!manifest) {
             return false;

@@ -29,6 +29,8 @@ SITE_NAMES = {
     13: "BasisZ",
     14: "RetargetDecode",
     15: "RetargetPlan",
+    16: "TargetUpdate",
+    17: "TargetPart",
 }
 
 
@@ -358,7 +360,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -368,6 +370,22 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             duplicate_geometries[row.geometry] += 1
             if row.shape != "0":
                 geometry_to_shape[row.geometry].add(row.shape)
+
+    def decode_chain(row: Row) -> bool:
+        # Legacy 0.3.1 rows lack explicit target-domain metadata. Preserve
+        # their original result without claiming the new scoped association.
+        if row.shape == "0" and row.dispatch_geometry == "0" and row.flag in (1, 2):
+            return True
+        evaluator = events[row.parent_invocation][0]
+        batch_pair = events.get(evaluator.parent_invocation, [])
+        if len(batch_pair) != 2 or batch_pair[0].event_id not in witness_batches:
+            return False
+        batch = batch_pair[0]
+        return (
+            batch.site == 5 and batch.head_part == row.head_part and
+            evaluator.dispatch_geometry == batch.dispatch_geometry == row.dispatch_geometry == row.shape != "0" and
+            batch.morph_data == row.morph_data != "0" and int(row.geometry) == 7
+        )
 
     reentrant_rows = sum(1 for row in ordered if row.nesting > 0)
     unknown_rows = sum(
@@ -384,16 +402,68 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "captureLoss": unbounded_loss or bool(overwritten) or bool(summary.get("lost_scopes", 0)),
         "strictWitnesses": strict_witnesses,
         "resourceWitnesses": resource_witnesses,
+        "targetUpdateWitnesses": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "nativeNode": row.node,
+             "queriedFaceNode": row.shape, "formToken": row.geometry,
+             "requestedActor": row.count, "resolvedActor": int(row.base) >> 32,
+             "race": int(row.base) & 0xFFFFFFFF,
+             "selection": {1: "NODE_MATCH", 2: "FORM_NOT_FOUND", 3: "NOT_ACTOR_REFERENCE",
+                           4: "FACE_NODE_NULL", 5: "NODE_MISMATCH"}.get(row.flag, "UNKNOWN"),
+             "actualHDPT": "UNKNOWN"}
+            for row in ordered if row.site == 16 and row.enter and row.scope in complete_scope_ids
+            and len(events[row.parent_invocation]) == 2
+            and events[row.parent_invocation][0].site in (7, 8)
+            and events[row.parent_invocation][0].node == row.node
+        ],
+        "targetPartWitnesses": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
+             "nativeNode": row.node, "shape": row.shape, "vertexCount": row.count,
+             "morphData": row.morph_data,
+             "shapeName": struct.pack("<QQQ", int(row.base), int(row.resource_argument),
+                                      int(row.auxiliary)).split(bytes(1), 1)[0].decode("utf-8", errors="replace"),
+             "nodeMatch": bool(row.flag & 1), "nameMatch": bool(row.flag & 2),
+             "domainMatch": bool(row.flag & 4), "nameTruncated": bool(row.flag & 8),
+             "ambiguous": bool(row.flag & 16), "shapeNull": bool(row.flag & 32),
+             "nameNull": bool(row.flag & 64), "actualHDPT": "UNKNOWN"}
+            for row in ordered if row.site == 17 and row.enter and row.scope in complete_scope_ids
+            and len(events[row.parent_invocation]) == 2
+            and events[row.parent_invocation][0].site == 9
+            and events[row.parent_invocation][0].head_part == row.head_part != 0
+            and events[row.parent_invocation][0].shape == row.shape
+            and events[row.parent_invocation][1].morph_data == row.morph_data
+        ],
+        "retargetDecodeAttempts": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
+             "parentInvocation": row.parent_invocation, "geometry": events[row.parent_invocation][0].dispatch_geometry,
+             "basisShape": row.shape, "source": row.base, "count": row.count,
+             "stride": row.resource_argument, "basisMask": int(row.geometry),
+             "nodeMatch": bool(int(row.auxiliary) & 1), "shapeSelected": bool(int(row.auxiliary) & 2),
+             "status": {0: "LEGACY_UNAVAILABLE", 1: "MATCH", 2: "LEGACY_MISMATCH",
+                        3: "NO_UPDATE_CONTEXT", 4: "NO_DOMAIN_CANDIDATE", 5: "RESET_UNAVAILABLE",
+                        6: "COMMIT_UNAVAILABLE", 7: "BASIS_INCOMPLETE", 8: "DISPATCH_MISMATCH",
+                        9: "EVALUATOR_UNAVAILABLE_OR_REPEATED", 10: "BACKEND_MISMATCH",
+                        11: "BUFFER_MISMATCH", 12: "DOMAIN_MISMATCH", 13: "STRIDE_MISMATCH",
+                        14: "NUMERIC_MISMATCH"}.get(row.flag, "UNKNOWN"),
+             "identityQualified": False}
+            for row in ordered if row.site == 14 and row.enter and row.scope in complete_scope_ids
+            and len(events[row.parent_invocation]) == 2
+            and events[row.parent_invocation][0].site == 10
+            and events[row.parent_invocation][0].head_part == row.head_part != 0
+            and events[row.parent_invocation][0].node in ("1", "2")
+        ],
         "retargetDecodeWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "parentInvocation": row.parent_invocation, "count": row.count,
              "stride": row.resource_argument,
-             "basis": "MATCH" if row.flag == 1 else "MISMATCH"}
-            for row in ordered if row.site == 14 and row.enter and row.flag in (1, 2)
+             "basis": "MATCH" if row.flag == 1 else "MISMATCH",
+             "geometry": row.dispatch_geometry, "source": row.base,
+             "explicitScopedDomain": row.shape != "0",
+             "identityQualified": False}
+            for row in ordered if row.site == 14 and row.enter and row.flag in (1, 2, 11, 12, 13, 14)
             and row.scope in complete_scope_ids and len(events[row.parent_invocation]) == 2
             and events[row.parent_invocation][0].site == 10
             and events[row.parent_invocation][0].head_part == row.head_part != 0
-            and events[row.parent_invocation][0].node in ("1", "2")
+            and events[row.parent_invocation][0].node in ("1", "2") and decode_chain(row)
         ],
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,

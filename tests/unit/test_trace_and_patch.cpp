@@ -1,5 +1,6 @@
 #include "ferf/diagnostic_capture.h"
 #include "ferf/native_snapshot.h"
+#include "ferf/retarget_manifest.h"
 #include "ferf/patch_transaction.h"
 
 #include <sstream>
@@ -108,6 +109,13 @@ bool ExportTraceFixtures(const char* path)
         Capture::Snapshot snapshot{};
         return capture.TryExport(output, snapshot);
     };
+    {
+        std::ofstream manifest(std::string(path) + ".manifest.json");
+        manifest << "{\n  \"schema\": 3,\n";
+        WriteRetargetManifestTail(manifest, {.configured = true, .assetValid = true,
+            .shadowReady = true, .stableUpdates = 3, .candidateShadowPlans = 7});
+        if (!manifest) { return false; }
+    }
     capture.Start();
     if (!exportWindow(std::string(path) + ".empty.csv")) {
         return false;
@@ -124,10 +132,14 @@ bool ExportTraceFixtures(const char* path)
         CopyNativeSnapshot(event, native.indices, native.weights, low, high);
     };
     capture.Observe({.thread = 7, .site = Site::AnimationUpdate, .node = 12}, [&] {
+        capture.Observe({.thread = 7, .site = Site::TargetUpdate, .shape = 99,
+            .base = (std::uint64_t{20} << 32) | 77, .node = 12, .count = 20, .flag = 5}, [] {});
         for (int part = 0; part < 2; ++part) {
             // The deliberately reused shape token must not merge iterations.
-            capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [] {},
-                [](TraceEvent&) {}, [](TraceEvent& exit) { exit.morphData = 123; });
+            capture.Observe({.thread = 7, .site = Site::ResolveHeadPart, .shape = 42}, [&] {
+                capture.Observe({.thread = 7, .site = Site::TargetPart, .shape = 42,
+                    .morphData = 123, .base = 0x64616568, .node = 12, .count = 4, .flag = 6}, [] {});
+            }, [](TraceEvent&) {}, [](TraceEvent& exit) { exit.morphData = 123; });
             capture.Observe({.thread = 7, .site = Site::ResetCall1, .shape = 42}, [&] {
                 capture.Observe({.thread = 7, .site = Site::FeatureCommit, .geometry = 42}, [&] {
                     for (const auto site : {Site::BasisX, Site::BasisY, Site::BasisZ}) {
@@ -147,7 +159,8 @@ bool ExportTraceFixtures(const char* path)
                     capture.Observe({.thread = 7, .site = Site::GeometryEvaluator,
                         .shape = 1, .auxiliary = 90, .node = 2, .dispatchGeometry = 42, .count = 2, .flag = 1}, [&] {
                         capture.Observe({.thread = 7, .site = Site::RetargetDecode,
-                            .resourceArgument = 12, .count = 4, .flag = 1}, [] {});
+                            .shape = 42, .geometry = 7, .morphData = 123, .base = 1000,
+                            .resourceArgument = 12, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
                     });
                     capture.Observe({.thread = 7, .site = Site::RetargetPlan,
                         .geometry = 123, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});

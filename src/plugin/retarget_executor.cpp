@@ -59,6 +59,11 @@ namespace ferf::retarget
             bool target = false;
             void* node = nullptr;
             void* currentShape = nullptr;
+            void* selectedShape = nullptr;
+            void* basisShape = nullptr;
+            void* decodeGeometry = nullptr;
+            unsigned decodeEvaluatorEntries = 0;
+            bool decodeBackendMatch = false;
             void* resolvedMorphData = nullptr;
             unsigned targetCandidates = 0;
             bool targetAmbiguous = false;
@@ -708,25 +713,31 @@ namespace ferf::retarget
         return g_runtime.status;
     }
 
-    void BeginUpdate(void* a_node) noexcept
+    bool BeginUpdate(void* a_node, diagnostics::TraceEvent& witness) noexcept
     {
-        if (++t_updateDepth != 1) { return; }
+        if (++t_updateDepth != 1) { return false; }
         t_update = {};
         t_dispatch = {};
-        if (!g_runtime.status.configured) {
-            return;
-        }
+        if (!g_runtime.status.configured) { return false; }
         t_update.active = true;
         t_update.node = a_node;
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
         auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
         auto* faceNode = ref ? ref->GetFaceNodeSkinned() : nullptr;
         t_update.target = faceNode && a_node == faceNode;
-        if (t_update.target) {
+        if (ref) {
             const auto* actor = static_cast<RE::Actor*>(ref);
             t_update.actor = actor->GetFormID();
             t_update.race = actor->race ? actor->race->GetFormID() : 0;
         }
+        witness.site = diagnostics::Site::TargetUpdate;
+        witness.node = reinterpret_cast<std::uintptr_t>(a_node);
+        witness.shape = reinterpret_cast<std::uintptr_t>(faceNode);
+        witness.geometry = reinterpret_cast<std::uintptr_t>(form);
+        witness.base = (static_cast<std::uint64_t>(t_update.actor) << 32) | t_update.race;
+        witness.count = g_runtime.config.targetActorFormId;
+        witness.flag = !form ? 2 : !ref ? 3 : !faceNode ? 4 : !t_update.target ? 5 : 1;
+        return true;
     }
 
     void EndUpdate() noexcept
@@ -736,34 +747,64 @@ namespace ferf::retarget
         t_update = {};
     }
 
-    void BeginPart(void* a_shape) noexcept
+    bool BeginPart(void* a_shape, diagnostics::TraceEvent& witness) noexcept
     {
-        if (t_updateDepth != 1) { return; }
+        if (t_updateDepth != 1 || !t_update.active) { return false; }
+        // Reset the part-local witness on every resolver, including rejections.
+        // A matching vertex domain is allowed for read-only basis evidence only.
         t_update.resolvedMorphData = nullptr;
-        if (!t_update.active || !t_update.target || !a_shape) {
-            return;
-        }
+        t_update.currentShape = nullptr;
+        t_update.basisShape = nullptr;
+        t_update.decodeGeometry = nullptr;
+        t_update.decodeEvaluatorEntries = 0;
+        t_update.decodeBackendMatch = false;
+        t_update.resetEntered = false;
+        t_update.commitOpen = false;
+        t_update.commitObserved = false;
+        t_update.commitReturned = false;
+        t_update.basisValid = false;
+        t_update.basisMismatch = false;
+        t_update.basisMask = 0;
+        t_update.basisBase = 0;
+        t_update.basisStride = 0;
+        witness.site = diagnostics::Site::TargetPart;
+        witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        witness.shape = reinterpret_cast<std::uintptr_t>(a_shape);
+        if (t_update.target) { witness.flag |= 1; }
+        if (!a_shape) { witness.flag |= 32; return true; }
         auto* shape = static_cast<RE::BSTriShape*>(a_shape);
-        const auto name = shape ? std::string_view(shape->name.c_str()) : std::string_view{};
-        const bool matches = g_runtime.config.targetShapeName.empty() ?
-            (g_runtime.assetVertexCount && shape->numVertices == g_runtime.assetVertexCount) :
+        const auto* rawName = shape->name.c_str();
+        const auto name = rawName ? std::string_view(rawName) : std::string_view{};
+        const bool domain = g_runtime.status.assetValid &&
+            g_runtime.assetVertexCount && shape->numVertices == g_runtime.assetVertexCount;
+        const bool matches = g_runtime.config.targetShapeName.empty() ? domain :
             name == g_runtime.config.targetShapeName;
-        if (matches) {
-            if (t_update.currentShape && t_update.currentShape != a_shape) {
-                t_update.targetAmbiguous = true;
-                return;
-            }
-            ++t_update.targetCandidates;
-            t_update.currentShape = a_shape;
-            t_update.resetEntered = false;
-            t_update.commitObserved = false;
-            t_update.commitReturned = false;
-            t_update.basisValid = false;
-            t_update.basisMismatch = false;
-            t_update.basisMask = 0;
-            t_update.basisBase = 0;
-            t_update.basisStride = 0;
+        witness.count = shape->numVertices;
+        if (matches) { witness.flag |= 2; }
+        if (domain) {
+            witness.flag |= 4;
+            t_update.basisShape = a_shape;
         }
+        // Three numeric columns carry at most 24 UTF-8 bytes, no new CSV schema.
+        std::array<std::uint64_t, 3> nameBytes{};
+        const auto length = std::min(name.size(), sizeof(nameBytes));
+        if (length) { std::memcpy(nameBytes.data(), name.data(), length); }
+        witness.base = nameBytes[0];
+        witness.resourceArgument = nameBytes[1];
+        witness.auxiliary = nameBytes[2];
+        if (name.size() > sizeof(nameBytes)) { witness.flag |= 8; }
+        if (!rawName) { witness.flag |= 64; }
+        if (t_update.target && matches && domain) {
+            if (t_update.selectedShape && t_update.selectedShape != a_shape) {
+                t_update.targetAmbiguous = true;
+            } else {
+                t_update.selectedShape = a_shape;
+                ++t_update.targetCandidates;
+                t_update.currentShape = a_shape;
+            }
+        }
+        if (t_update.targetAmbiguous) { witness.flag |= 16; }
+        return true;
     }
 
     void EndPart(void* morphData) noexcept
@@ -774,7 +815,7 @@ namespace ferf::retarget
     void OnReset(void* a_shape) noexcept
     {
         if (t_updateDepth != 1) { return; }
-        if (t_update.target && t_update.currentShape && a_shape == t_update.currentShape) {
+        if (t_update.basisShape && a_shape == t_update.basisShape) {
             t_update.resetEntered = true;
             t_update.basisValid = false;
             t_update.basisMismatch = false;
@@ -787,14 +828,14 @@ namespace ferf::retarget
     void OnCommitBegin(void* a_geometry) noexcept
     {
         if (t_updateDepth != 1) { return; }
-        t_update.commitOpen = t_update.target && t_update.currentShape && a_geometry == t_update.currentShape;
+        t_update.commitOpen = t_update.basisShape && a_geometry == t_update.basisShape && t_update.resetEntered;
         t_update.commitObserved = t_update.commitOpen;
     }
 
     void OnCommitReturn(void* a_geometry) noexcept
     {
         if (t_updateDepth != 1) { return; }
-        if (t_update.commitOpen && a_geometry == t_update.currentShape) {
+        if (t_update.commitOpen && a_geometry == t_update.basisShape) {
             t_update.commitReturned = true;
             t_update.basisValid = !t_update.basisMismatch && t_update.basisMask == 7 &&
                 t_update.basisStride >= 6 && t_update.basisStride <= 60;
@@ -844,28 +885,42 @@ namespace ferf::retarget
         t_update.basisMask |= 1u << a_axis;
     }
 
-    std::uint8_t OnDynamicCopy(void* source, void*, std::uint32_t count, std::uint32_t stride) noexcept
+    std::uint8_t OnDynamicCopy(void* source, void*, std::uint32_t count, std::uint32_t stride,
+                               diagnostics::TraceEvent& witness) noexcept
     {
-        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.evaluatorCalled ||
-            !t_update.basisValid) {
-            return 0;
-        }
-        if (reinterpret_cast<std::uintptr_t>(source) != t_update.basisBase ||
-            count != g_runtime.assetVertexCount || stride != t_update.basisStride) {
-            t_dispatch.decodeBasis = 2;
-                return 2;
-        }
+        // No proxy record, input weight, or target-name match is needed for this
+        // locked read-only comparison. Domain-only matches are NOT actor binding.
+        if (t_updateDepth != 1 || !t_update.active) { return 3; }
+        witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        witness.shape = reinterpret_cast<std::uintptr_t>(t_update.basisShape);
+        witness.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_update.decodeGeometry);
+        witness.morphData = reinterpret_cast<std::uintptr_t>(t_update.resolvedMorphData);
+        witness.auxiliary = (t_update.target ? 1u : 0u) |
+            (t_update.currentShape && !t_update.targetAmbiguous ? 2u : 0u);
+        witness.geometry = t_update.basisMask;
+        if (!t_update.basisShape) { return 4; }
+        if (!t_update.resetEntered) { return 5; }
+        if (!t_update.commitReturned) { return 6; }
+        if (!t_update.basisValid) { return 7; }
+        if (t_update.decodeGeometry != t_update.basisShape) { return 8; }
+        if (t_update.decodeEvaluatorEntries != 1) { return 9; }
+        if (!t_update.decodeBackendMatch) { return 10; }
+        const auto result = [&](std::uint8_t flag) {
+            t_dispatch.decodeBasis = flag == 1 ? 1 : 2;
+            return flag;
+        };
+        if (!source || reinterpret_cast<std::uintptr_t>(source) != t_update.basisBase) { return result(11); }
+        if (count != g_runtime.assetVertexCount) { return result(12); }
+        if (stride != t_update.basisStride) { return result(13); }
         const auto* positions = static_cast<const std::uint8_t*>(source);
         for (std::size_t vertex = 0; vertex < count; ++vertex) {
             std::array<std::uint16_t, 3> packed{};
             std::memcpy(packed.data(), positions + vertex * stride, sizeof(packed));
             if (!std::equal(packed.begin(), packed.end(), t_update.basisExpected.begin() + vertex * 3)) {
-                t_dispatch.decodeBasis = 2;
-                return 2;
+                return result(14);
             }
         }
-        t_dispatch.decodeBasis = 1;
-        return 1;
+        return result(1);
     }
 
     void BeginDispatch(
@@ -877,6 +932,13 @@ namespace ferf::retarget
     {
         if (t_updateDepth != 1) { return; }
         t_dispatch = {};
+        t_update.decodeGeometry = nullptr;
+        t_update.decodeEvaluatorEntries = 0;
+        t_update.decodeBackendMatch = false;
+        if (t_update.basisShape && a_geometry == t_update.basisShape && a_morphData &&
+            a_morphData == t_update.resolvedMorphData) {
+            t_update.decodeGeometry = a_geometry;
+        }
         if (!t_update.target || t_update.targetAmbiguous || !t_update.currentShape ||
             a_geometry != t_update.currentShape ||
             !g_runtime.status.configured) {
@@ -933,6 +995,12 @@ namespace ferf::retarget
         void* a_geometry,
         EvaluatorFn) noexcept
     {
+        if (t_updateDepth == 1 && t_update.decodeGeometry && a_geometry == t_update.decodeGeometry) {
+            ++t_update.decodeEvaluatorEntries;
+            t_update.decodeBackendMatch =
+                runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) == g_runtime.backend &&
+                g_runtime.backend != runtime::EvaluatorBackend::UnknownModified;
+        }
         if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || a_geometry != t_dispatch.geometry) {
             return false;
         }
@@ -1010,7 +1078,12 @@ namespace ferf::retarget
 
     bool EndDispatch(diagnostics::TraceEvent& witness) noexcept
     {
-        if (t_updateDepth != 1 || !t_dispatch.active) { return false; }
+        if (t_updateDepth != 1) { return false; }
+        // The decode context belongs only to the just-completed BatchDispatch.
+        t_update.decodeGeometry = nullptr;
+        t_update.decodeEvaluatorEntries = 0;
+        t_update.decodeBackendMatch = false;
+        if (!t_dispatch.active) { return false; }
         const auto backend = runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase);
         const bool backendMatch = backend == g_runtime.backend &&
             backend != runtime::EvaluatorBackend::UnknownModified;
@@ -1018,9 +1091,9 @@ namespace ferf::retarget
             t_dispatch.resolved.tableValid && t_dispatch.resolved.count == 0 &&
             t_dispatch.resolved.recordsSupported && t_dispatch.resolved.auxiliarySupported;
         const bool candidate = (zero || (t_dispatch.evaluatorEntries == 1 &&
-            t_dispatch.prefixMatch && t_dispatch.actualAuxEligible)) && backendMatch &&
+            t_dispatch.prefixMatch && t_dispatch.actualAuxEligible && t_dispatch.decodeBasis == 1)) && backendMatch &&
             t_dispatch.proxyRecord && t_dispatch.topologyMatch && t_dispatch.bindingStable &&
-            t_update.resetEntered && t_update.commitReturned &&
+            t_update.resetEntered && t_update.commitReturned && t_update.basisValid &&
             t_dispatch.proxy.state == ProxyInputState::Positive;
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
@@ -1053,23 +1126,21 @@ namespace ferf::retarget
         return false;
     }
 
-    void WriteManifest(std::ostream& a_output)
+    diagnostics::RetargetManifestSnapshot ManifestSnapshot()
     {
         const std::lock_guard lock(g_runtime.bindingMutex);
-        a_output << "  \"retarget\": {\n"
-                 << "    \"configured\": " << (g_runtime.status.configured ? "true" : "false") << ",\n"
-                 << "    \"assetValid\": " << (g_runtime.status.assetValid ? "true" : "false") << ",\n"
-                 << "    \"shadowReady\": " << (g_runtime.status.shadowReady ? "true" : "false") << ",\n"
-                 << "    \"writeEligible\": " << (g_runtime.status.writeEligible ? "true" : "false") << ",\n"
-                 << "    \"stickyWriteDisabled\": " << (g_runtime.stickyWriteDisabled.load() ? "true" : "false") << ",\n"
-                 << "    \"stableUpdates\": " << g_runtime.stableUpdates << ",\n"
-                 << "    \"qualifiedShadowPlans\": 0,\n"
-                 << "    \"candidateShadowPlans\": " << g_runtime.shadowPlans.load() << ",\n"
-                 << "    \"mergedExecutions\": " << g_runtime.mergedExecutions.load() << ",\n"
-                 << "    \"zeroNativeExecutions\": " << g_runtime.zeroNativeExecutions.load() << ",\n"
-                 << "    \"rejectedPlans\": " << g_runtime.rejectedPlans.load() << ",\n"
-                 << "    \"lastRecordCount\": " << g_runtime.lastRecordCount.load() << ",\n"
-                 << "    \"lastProxyWeightBits\": " << g_runtime.lastProxyWeightBits.load() << "\n"
-                 << "  },\n";
+        return {
+            .configured = g_runtime.status.configured,
+            .assetValid = g_runtime.status.assetValid,
+            .shadowReady = g_runtime.status.shadowReady,
+            .stickyWriteDisabled = g_runtime.stickyWriteDisabled.load(),
+            .stableUpdates = g_runtime.stableUpdates,
+            .candidateShadowPlans = g_runtime.shadowPlans.load(),
+            .mergedExecutions = g_runtime.mergedExecutions.load(),
+            .zeroNativeExecutions = g_runtime.zeroNativeExecutions.load(),
+            .rejectedPlans = g_runtime.rejectedPlans.load(),
+            .lastRecordCount = g_runtime.lastRecordCount.load(),
+            .lastProxyWeightBits = g_runtime.lastProxyWeightBits.load()
+        };
     }
 }

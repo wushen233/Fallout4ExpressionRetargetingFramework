@@ -2,6 +2,7 @@
 
 #include "runtime_gate.h"
 #include "ferf/diagnostic_capture.h"
+#include "ferf/retarget_manifest.h"
 
 #include <array>
 #include <cstddef>
@@ -46,9 +47,9 @@ namespace ferf::retarget
         std::uintptr_t a_moduleBase,
         runtime::EvaluatorBackend a_backend) noexcept;
 
-    void BeginUpdate(void* a_node) noexcept;
+    bool BeginUpdate(void* a_node, diagnostics::TraceEvent& witness) noexcept;
     void EndUpdate() noexcept;
-    void BeginPart(void* a_shape) noexcept;
+    bool BeginPart(void* a_shape, diagnostics::TraceEvent& witness) noexcept;
     void EndPart(void* morphData) noexcept;
     void OnReset(void* a_shape) noexcept;
     void OnCommitBegin(void* a_geometry) noexcept;
@@ -60,7 +61,8 @@ namespace ferf::retarget
         const void* a_source,
         std::size_t a_sourceStride,
         std::size_t a_count) noexcept;
-    std::uint8_t OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept;
+    std::uint8_t OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride,
+                               diagnostics::TraceEvent& witness) noexcept;
 
     void BeginDispatch(
         void* a_morphData,
@@ -79,5 +81,5 @@ namespace ferf::retarget
 
     [[nodiscard]] const Status& GetStatus() noexcept;
     [[nodiscard]] bool WriteActive() noexcept;
-    void WriteManifest(std::ostream& a_output);
+    [[nodiscard]] diagnostics::RetargetManifestSnapshot ManifestSnapshot();
 }

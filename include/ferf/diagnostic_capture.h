@@ -16,7 +16,7 @@ namespace ferf::diagnostics
     enum class Site : std::uint8_t
     {
         ResetCall1, ResetCall2, NormalCommit, FeatureCommit,
-        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart, GeometryEvaluator, BasisX, BasisY, BasisZ, RetargetDecode, RetargetPlan
+        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart, GeometryEvaluator, BasisX, BasisY, BasisZ, RetargetDecode, RetargetPlan, TargetUpdate, TargetPart
     };
 
     enum class SnapshotStatus : std::uint8_t

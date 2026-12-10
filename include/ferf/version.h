@@ -21,7 +21,7 @@ namespace ferf
     inline constexpr std::string_view kPluginName = "FERF";
     inline constexpr std::uint32_t kVersionMajor = 0;
     inline constexpr std::uint32_t kVersionMinor = 3;
-    inline constexpr std::uint32_t kVersionPatch = 1;
+    inline constexpr std::uint32_t kVersionPatch = 2;
     inline constexpr std::string_view kStage = "FERF-03C";
 
     // Packing follows REL::VersionPackInfo: major << 24 | minor << 16 | patch << 4 | build.

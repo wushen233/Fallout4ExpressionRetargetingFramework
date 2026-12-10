@@ -104,7 +104,7 @@ namespace ferf::diagnostics
                 .count = a_count}, [&] {
                     g_dynamicCopy(a_source, a_destination, a_count, a_stride);
                 }, [&](TraceEvent& entry) {
-                    entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride);
+                    entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride, entry);
                 });
         }
 
@@ -125,14 +125,20 @@ namespace ferf::diagnostics
         void* OnResolveHeadPart(void* shape) noexcept
         {
             void* result = nullptr;
-            retarget::BeginPart(shape);
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
                 .shape = reinterpret_cast<std::uintptr_t>(shape) };
-            g_capture.Observe(event, [&] { result = g_resolveHeadPart(shape); },
-                [](TraceEvent&) {}, [&](TraceEvent& exit) {
-                    exit.morphData = reinterpret_cast<std::uintptr_t>(result);
-                });
-            retarget::EndPart(result);
+            g_capture.Observe(event, [&] {
+                TraceEvent witness{.thread = GetCurrentThreadId()};
+                const bool described = g_capture.HasActiveFrame() && retarget::BeginPart(shape, witness);
+                result = g_resolveHeadPart(shape);
+                if (described) {
+                    retarget::EndPart(result);
+                    witness.morphData = reinterpret_cast<std::uintptr_t>(result);
+                    g_capture.Observe(witness, [] {});
+                }
+            }, [](TraceEvent&) {}, [&](TraceEvent& exit) {
+                exit.morphData = reinterpret_cast<std::uintptr_t>(result);
+            });
             return result;
         }
 
@@ -143,7 +149,12 @@ namespace ferf::diagnostics
                 .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
             g_capture.Observe(event, [&] {
                 const bool admitted = g_capture.HasActiveFrame();
-                if (admitted) { retarget::BeginUpdate(node); }
+                if (admitted) {
+                    TraceEvent witness{.thread = GetCurrentThreadId()};
+                    if (retarget::BeginUpdate(node, witness)) {
+                        g_capture.Observe(witness, [] {});
+                    }
+                }
                 g_update(node, flag);
                 if (admitted) { retarget::EndUpdate(); }
             });
