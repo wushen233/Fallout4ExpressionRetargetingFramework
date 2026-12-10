@@ -17,6 +17,8 @@ namespace ferf::diagnostics
         std::uint64_t lifecycleEpoch = 0;
         std::uint64_t observationSerial = 0;
         bool loadBlocked = false;
+        std::uint64_t numericAttempts = 0;
+        std::uint64_t numericPassed = 0;
         std::uint64_t builtShadowPlans = 0;
         std::uint64_t candidateShadowPlans = 0;
         std::uint64_t mergedExecutions = 0;
@@ -43,6 +45,8 @@ namespace ferf::diagnostics
             << "    \"observationSerial\": " << s.observationSerial << ",\n"
             << "    \"loadBlocked\": " << (s.loadBlocked ? "true" : "false") << ",\n"
             << "    \"qualifiedShadowPlans\": 0,\n"
+            << "    \"numericAttempts\": " << s.numericAttempts << ",\n"
+            << "    \"numericPassed\": " << s.numericPassed << ",\n"
             << "    \"builtShadowPlans\": " << s.builtShadowPlans << ",\n"
             << "    \"candidateShadowPlans\": " << s.candidateShadowPlans << ",\n"
             << "    \"mergedExecutions\": " << s.mergedExecutions << ",\n"

@@ -3,6 +3,8 @@
 #include "retarget_executor.h"
 
 #include "ferf/packed_basis.h"
+#include "ferf/numeric_oracle.h"
+#include <cfenv>
 #include "ferf/packed_diff.h"
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
@@ -110,6 +112,13 @@ namespace ferf::retarget
             std::uint8_t cpuFlags = 0;
         };
 
+        struct NumericState
+        {
+            std::uint8_t prepare = 0, floating = 0, packed = 0;
+            std::uintptr_t temporary = 0;
+            std::uint32_t components = 0, commits = 0;
+        };
+
         struct DispatchState
         {
             bool active = false;
@@ -117,6 +126,7 @@ namespace ferf::retarget
             bool bindingStable = false;
             bool topologyMatch = false;
             bool planBuilt = false;
+            NumericState numeric;
             TopologyEvidence topology;
             ResourceChain entryChain, lockedChain, exitChain;
             RecordAnchor entryAnchor, lockedAnchor, exitAnchor;
@@ -176,6 +186,7 @@ namespace ferf::retarget
             bool resourceLayoutVerified = false;
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
+            std::atomic<std::uint64_t> numericAttempts{ 0 }, numericPassed{ 0 };
             std::atomic<std::uint64_t> builtShadowPlans{ 0 };
             std::atomic<std::uint64_t> candidateShadowPlans{ 0 };
             std::atomic<std::uint64_t> mergedExecutions{ 0 };
@@ -205,6 +216,8 @@ namespace ferf::retarget
                 resourceLayoutVerified = false;
                 ownerThread.store(0);
                 stickyWriteDisabled.store(false);
+                numericAttempts.store(0);
+                numericPassed.store(0);
                 builtShadowPlans.store(0);
                 candidateShadowPlans.store(0);
                 mergedExecutions.store(0);
@@ -223,6 +236,18 @@ namespace ferf::retarget
         constexpr std::size_t kMaxTopologyTriangles = 16384;
         inline thread_local std::array<std::uint64_t, kMaxTopologyTriangles> t_expectedTriangles, t_actualTriangles;
         inline thread_local DispatchState t_dispatch;
+        inline thread_local std::array<float, kMaxTargetVertices * 3> t_nativeXYZ, t_mergedXYZ, t_actualXYZ;
+        inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 60> t_numericPacked;
+
+        template<class T>
+        std::uint64_t NumericHash(std::span<T> values) noexcept
+        {
+            std::uint64_t hash = 0xCBF29CE484222325ull;
+            for (const auto b : std::as_bytes(values)) {
+                hash = (hash ^ std::to_integer<std::uint8_t>(b)) * 0x100000001B3ull;
+            }
+            return hash;
+        }
 
         template<class T>
         bool ReadRaw(std::uintptr_t a_address, T& a_value) noexcept
@@ -1139,6 +1164,149 @@ namespace ferf::retarget
         return result(1);
     }
 
+    void OnDecoded(void* destination, std::uint32_t count) noexcept
+    {
+        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.planBuilt ||
+            t_dispatch.decodeBasis != 1 || !t_dispatch.lockedSample) { return; }
+        auto& n = t_dispatch.numeric;
+        if (n.prepare) { n.prepare = 6; return; }
+        n.prepare = 5;
+        if (!destination || count != g_runtime.assetVertexCount || !count || count > kMaxTargetVertices ||
+            t_dispatch.evaluatorEntries != 1 || !t_dispatch.actualAuxEligible ||
+            g_runtime.loadBlocked.load() || t_update.lifecycleEpoch != g_runtime.lifecycleEpoch.load() ||
+            std::fegetround() != FE_TONEAREST) { return; }
+        n.temporary = reinterpret_cast<std::uintptr_t>(destination);
+        n.components = count * 3;
+        auto native = std::span(t_nativeXYZ).first(n.components);
+        auto actual = std::span(t_actualXYZ).first(n.components);
+        if (!ReadBytes(n.temporary, actual.data(), actual.size_bytes())) { n.prepare = 4; return; }
+        for (std::size_t i = 0; i < native.size(); ++i) {
+            native[i] = DecodeOgBasis(t_update.basisExpected[i]);
+            if (std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i])) {
+                n.prepare = 2; return;
+            }
+        }
+        if (!t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain) ||
+            !t_dispatch.entryAnchor.valid || t_dispatch.entryAnchor != t_dispatch.lockedAnchor) {
+            n.prepare = 5; return;
+        }
+        const auto apply = [&](std::uintptr_t address, float weight, std::span<float> output) {
+            NativeRecord rec;
+            float scale = 0;
+            std::uint32_t present = 0;
+            if (!ReadNativeRecord(address, rec) || !rec.supported || rec.modelVertices != count ||
+                rec.runs > count / 4 || !ReadRaw(address + 0x28, scale) ||
+                !ReadRaw(address + 0x20, present) || !present) { return std::uint8_t{3}; }
+            const auto size = static_cast<std::size_t>(rec.packedVertices) * 6 + rec.runs;
+            if (!size || size > t_packedScratch.size() || !ReadBytes(rec.data, t_packedScratch.data(), size)) {
+                return std::uint8_t{4};
+            }
+            NativeRecord after;
+            float scaleAfter = 0;
+            std::uint32_t presentAfter = 0;
+            if (!ReadNativeRecord(address, after) || !after.supported || after.data != rec.data ||
+                after.nameHandle != rec.nameHandle || after.type != rec.type || after.modelVertices != rec.modelVertices ||
+                after.packedVertices != rec.packedVertices || after.runs != rec.runs ||
+                !ReadRaw(address + 0x28, scaleAfter) || std::bit_cast<std::uint32_t>(scale) != std::bit_cast<std::uint32_t>(scaleAfter) ||
+                !ReadRaw(address + 0x20, presentAfter) || present != presentAfter) { return std::uint8_t{5}; }
+            const auto payload = std::span(t_packedScratch).first(size);
+            if (address == t_dispatch.proxyRecord && (!g_runtime.packedProxy ||
+                !g_runtime.packedProxy->Matches(rec.modelVertices, rec.packedVertices, rec.runs, scale, payload))) {
+                return std::uint8_t{5};
+            }
+            return ApplyOgDiff(output, payload, rec.modelVertices, rec.packedVertices, rec.runs, scale, weight) ?
+                std::uint8_t{10} : std::uint8_t{7};
+        };
+        for (std::size_t i = 0; i < t_dispatch.resolved.count; ++i) {
+            n.prepare = apply(t_dispatch.resolved.records[i], t_dispatch.resolved.weights[i], native);
+            if (n.prepare != 10) { return; }
+        }
+        auto merged = std::span(t_mergedXYZ).first(n.components);
+        std::copy(native.begin(), native.end(), merged.begin());
+        n.prepare = apply(t_dispatch.proxyRecord, t_dispatch.proxy.weight, merged);
+    }
+
+    bool BeginNumericCommit(void* geometry, const void* xyz, diagnostics::TraceEvent& witness) noexcept
+    {
+        if (t_updateDepth != 1 || !t_dispatch.active || geometry != t_dispatch.geometry) { return false; }
+        auto& n = t_dispatch.numeric;
+        witness.site = diagnostics::Site::NumericFloat;
+        witness.dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry);
+        witness.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
+        witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        witness.count = n.components;
+        witness.geometry = reinterpret_cast<std::uintptr_t>(xyz);
+        witness.flag = n.prepare;
+        ++n.commits;
+        if (n.commits != 1) { n.floating = witness.flag = 6; return true; }
+        n.floating = n.prepare;
+        if (n.prepare != 10) { return true; }
+        if (reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
+            t_update.lifecycleEpoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load()) {
+            n.floating = witness.flag = 5; return true;
+        }
+        auto actual = std::span(t_actualXYZ).first(n.components);
+        const auto native = std::span(t_nativeXYZ).first(n.components);
+        const auto merged = std::span(t_mergedXYZ).first(n.components);
+        if (!ReadBytes(n.temporary, actual.data(), actual.size_bytes())) {
+            n.floating = witness.flag = 4; return true;
+        }
+        witness.base = NumericHash(native);
+        witness.auxiliary = NumericHash(actual);
+        witness.resourceArgument = NumericHash(merged);
+        for (std::size_t i = 0; i < native.size(); ++i) {
+            witness.shape += std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i]);
+        }
+        n.floating = witness.flag = witness.shape == 0 ? 1 : 8;
+        return true;
+    }
+
+    void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept
+    {
+        auto& n = t_dispatch.numeric;
+        witness.site = diagnostics::Site::NumericPacked;
+        witness.dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry);
+        witness.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
+        witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        witness.count = n.components;
+        witness.geometry = t_update.basisBase;
+        n.packed = witness.flag = n.floating;
+        if (n.floating != 1 || n.commits != 1) { return; }
+        std::uintptr_t buffer = 0;
+        std::uint16_t vertices = 0;
+        std::uint64_t desc = 0;
+        const auto g = reinterpret_cast<std::uintptr_t>(geometry);
+        const auto stride = t_update.basisStride;
+        if (!ReadRaw(g + 0x180, buffer) || buffer != t_update.basisBase ||
+            !ReadRaw(g + 0x164, vertices) || vertices * 3u != n.components ||
+            !ReadRaw(g + 0x150, desc) || ((desc >> 2) & 0x3C) != stride || stride < 6 || stride > 60 ||
+            t_update.lifecycleEpoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load()) {
+            n.packed = witness.flag = 5; return;
+        }
+        if (!ReadBytes(buffer, t_numericPacked.data(), static_cast<std::size_t>(vertices) * stride)) {
+            n.packed = witness.flag = 4; return;
+        }
+        std::uint64_t expected = 0xCBF29CE484222325ull, actual = expected, merged = expected;
+        const auto hash = [](std::uint64_t h, std::uint16_t value) {
+            for (unsigned i = 0; i < 2; ++i) { h = (h ^ static_cast<std::uint8_t>(value >> (8*i))) * 0x100000001B3ull; }
+            return h;
+        };
+        for (std::size_t i = 0; i < n.components; ++i) {
+            std::uint16_t observed = 0;
+            std::memcpy(&observed, t_numericPacked.data() + (i/3)*stride + (i%3)*2, 2);
+            const auto want = PackOgBasis(t_nativeXYZ[i]);
+            const auto hypothetical = PackOgBasis(t_mergedXYZ[i]);
+            expected = hash(expected, want);
+            actual = hash(actual, observed);
+            merged = hash(merged, hypothetical);
+            witness.shape += observed != want;
+        }
+        witness.base = expected;
+        witness.auxiliary = actual;
+        witness.resourceArgument = merged;
+        n.packed = witness.flag = witness.shape == 0 ? 1 : 9;
+    }
+
     void BeginDispatch(
         void* a_morphData,
         std::uint32_t a_count,
@@ -1352,7 +1520,10 @@ namespace ferf::retarget
         }
         // A zero-native hypothetical plan has no locked decode witness and is
         // not a lifecycle-consistent candidate in R5.
-        const bool candidate = epochCurrent && epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
+        const bool numericExact = t_dispatch.numeric.commits == 1 && t_dispatch.numeric.floating == 1 && t_dispatch.numeric.packed == 1;
+        if (t_dispatch.planBuilt) { g_runtime.numericAttempts.fetch_add(1); }
+        if (numericExact) { g_runtime.numericPassed.fetch_add(1); }
+        const bool candidate = numericExact && epochCurrent && epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
             chainConsistent && anchorConsistent &&
             t_dispatch.planBuilt && (zero || (t_dispatch.evaluatorEntries == 1 &&
             t_dispatch.prefixMatch && t_dispatch.actualAuxEligible && t_dispatch.decodeBasis == 1)) && backendMatch &&
@@ -1477,6 +1648,8 @@ namespace ferf::retarget
             .lifecycleEpoch = g_runtime.lifecycleEpoch.load(),
             .observationSerial = g_runtime.binding.Serial(),
             .loadBlocked = g_runtime.loadBlocked.load(),
+            .numericAttempts = g_runtime.numericAttempts.load(),
+            .numericPassed = g_runtime.numericPassed.load(),
             .builtShadowPlans = g_runtime.builtShadowPlans.load(),
             .candidateShadowPlans = g_runtime.candidateShadowPlans.load(),
             .mergedExecutions = g_runtime.mergedExecutions.load(),

@@ -162,6 +162,12 @@ bool ExportTraceFixtures(const char* path)
                         capture.Observe({.thread = 7, .site = Site::RetargetDecode,
                             .shape = 42, .geometry = 7, .morphData = 123, .base = 1000,
                             .resourceArgument = 12, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
+                        capture.Observe({.thread = 7, .site = Site::NumericFloat,
+                            .geometry = 701, .morphData = 123, .base = 1001, .resourceArgument = 1002,
+                            .auxiliary = 1001, .node = 12, .dispatchGeometry = 42, .count = 12, .flag = 1}, [] {});
+                        capture.Observe({.thread = 7, .site = Site::NumericPacked,
+                            .geometry = 702, .morphData = 123, .base = 2001, .resourceArgument = 2002,
+                            .auxiliary = 2001, .node = 12, .dispatchGeometry = 42, .count = 12, .flag = 1}, [] {});
                     });
                     capture.Observe({.thread = 7, .site = Site::TopologyBuffer,
                         .shape = 500, .geometry = 600, .morphData = 123, .base = 700,

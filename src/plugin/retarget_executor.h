@@ -64,6 +64,9 @@ namespace ferf::retarget
     std::uint8_t OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride,
                                diagnostics::TraceEvent& witness) noexcept;
 
+    void OnDecoded(void* destination, std::uint32_t count) noexcept;
+    bool BeginNumericCommit(void* geometry, const void* xyz, diagnostics::TraceEvent& witness) noexcept;
+    void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept;
     void BeginDispatch(
         void* a_morphData,
         std::uint32_t a_count,

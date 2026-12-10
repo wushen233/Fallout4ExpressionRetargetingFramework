@@ -2,6 +2,8 @@
 #include "ferf/packed_diff.h"
 #include "ferf/tri_resource.h"
 #include "ferf/topology.h"
+#include "ferf/numeric_oracle.h"
+#include "ferf/packed_basis.h"
 #include "ferf/resource_binding.h"
 
 #include <algorithm>
@@ -87,6 +89,28 @@ bool TestTriResourceAndExecutor()
         CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
         return false;
     }
+    if (DecodeOgBasis(0x3C00) != 1.0F || DecodeOgBasis(0xBC00) != -1.0F ||
+        DecodeOgBasis(0x0001) != 0x1p-24F || DecodeOgBasis(0x7C00) != 65536.0F ||
+        DecodeOgBasis(0x7FFF) != 131008.0F || std::bit_cast<std::uint32_t>(DecodeOgBasis(0x8000)) != 0x80000000u) {
+        return false;
+    }
+    std::array<float,27> oracle{};
+    oracle.fill(1.0F);
+    // 4 skipped, 4 retained, one tail; signed 16-bit components.
+    std::array<std::uint8_t,32> payload{};
+    for (std::size_t i=0; i<30; i+=2) { payload[i]=2; }
+    payload[0]=0xFE; payload[1]=0xFF;
+    payload[30]=0xFF; payload[31]=1;
+    if (!ApplyOgDiff(oracle,payload,9,5,2,0.5F,0.5F) ||
+        oracle[11]!=1.0F || oracle[12]!=0.5F || oracle[13]!=1.5F || oracle[26]!=1.5F) { return false; }
+    const auto once=oracle;
+    if (!ApplyOgDiff(oracle,payload,9,5,2,0.5F,0.0F) || oracle!=once ||
+        !ApplyOgDiff(oracle,payload,9,5,2,0.5F,0.5F) || oracle[12]!=0.0F) { return false; }
+    oracle.fill(1.0F);
+    if (!ApplyOgDiff(oracle,payload,9,5,2,0.5F,0.5F) || oracle!=once) { return false; }
+    auto malformed=payload; malformed[31]=2;
+    if (ApplyOgDiff(oracle,malformed,9,5,2,0.5F,0.5F) || oracle!=once ||
+        ApplyOgDiff(oracle,payload,9,4,2,0.5F,0.5F)) { return false; }
     ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
         .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
     auto changedChain = chain;

@@ -60,6 +60,9 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["retargetPlanWitnesses"]) == 2
     assert len(result["topologyWitnesses"]) == 2
     assert len(result["lifetimeWitnesses"]) == 2
+    assert len(result["numericWitnesses"]) == 2
+    assert all(w["nativeNumericExact"] and not w["proxyExecuted"] and not w["qualified"]
+               for w in result["numericWitnesses"])
     assert all(w["exportedChainConsistent"] and w["runtimeChainConsistent"] and w["candidate"]
                and not w["ownershipQualified"] and w["actualHDPT"] == "UNKNOWN"
                for w in result["lifetimeWitnesses"])
@@ -104,6 +107,7 @@ def test_adversarial_trace_integrity(traces, edit):
     assert result["retargetPlanWitnesses"] == []
     assert result["topologyWitnesses"] == []
     assert result["lifetimeWitnesses"] == []
+    assert result["numericWitnesses"] == []
     assert result["targetUpdateWitnesses"] == []
     assert result["targetPartWitnesses"] == []
     assert result["retargetDecodeAttempts"] == []
@@ -184,3 +188,18 @@ def test_lifetime_chain_change_is_not_exported_consistency(traces):
     assert len(result["lifetimeWitnesses"]) == 2
     assert all(not w["exportedChainConsistent"] and not w["ownershipQualified"]
                for w in result["lifetimeWitnesses"])
+
+
+def test_numeric_mismatch_does_not_qualify(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, flag=9, shape="1", auxiliary="555") if r.site == 24 else r for r in original]
+    result = analyze(rows, meta)
+    assert len(result["numericWitnesses"]) == 2
+    assert all(not w["nativeNumericExact"] and w["packedMismatchCount"] == 1
+               for w in result["numericWitnesses"])
+
+
+def test_numeric_wrong_domain_rejected(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, dispatch_geometry="999") if r.site == 24 else r for r in original]
+    assert analyze(rows, meta)["numericWitnesses"] == []

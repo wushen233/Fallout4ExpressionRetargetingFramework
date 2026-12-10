@@ -36,6 +36,8 @@ SITE_NAMES = {
     20: "DeclaredHeadPart",
     21: "ResourceChain",
     22: "LifetimeBinding",
+    23: "NumericFloat",
+    24: "NumericPacked",
 }
 
 
@@ -437,7 +439,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -464,6 +466,51 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             batch.morph_data == row.morph_data != "0" and int(row.geometry) == 7
         )
 
+    numeric_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site in (23, 24) and row.scope in complete_scope_ids:
+            numeric_children[row.parent_invocation].append(row)
+    numeric_witnesses = []
+    numeric_status = {0: "NOT_ATTEMPTED", 1: "EXACT", 2: "DECODE_MISMATCH",
+                      3: "UNSUPPORTED_RECORD", 4: "UNREADABLE", 5: "CONTEXT_CHANGED",
+                      6: "REPEATED", 7: "MALFORMED_OR_ARITHMETIC", 8: "FLOAT_MISMATCH",
+                      9: "PACKED_MISMATCH", 10: "PREPARED"}
+    for evaluator_id, samples in numeric_children.items():
+        pair = events.get(evaluator_id, [])
+        if len(pair) != 2 or pair[0].site != 10 or pair[0].node not in ("1", "2"):
+            continue
+        evaluator = pair[0]
+        batch_pair = events.get(evaluator.parent_invocation, [])
+        if len(batch_pair) != 2 or batch_pair[0].site != 5 or batch_pair[0].event_id not in witness_batches:
+            continue
+        batch = batch_pair[0]
+        if len(samples) != 2 or [r.site for r in samples] != [23, 24]:
+            continue
+        a, b = samples
+        if not all(r.scope == batch.scope and r.head_part == batch.head_part != 0 and
+                   r.dispatch_geometry == batch.dispatch_geometry == evaluator.dispatch_geometry != "0" and
+                   r.morph_data == batch.morph_data != "0" and
+                   len(events[r.event_id]) == 2 and
+                   all(getattr(r, name) == getattr(events[r.event_id][1], name) for name in fields)
+                   for r in samples):
+            continue
+        if not (a.sequence < b.sequence and a.node == b.node and a.count == b.count):
+            continue
+        decode = [r for r in ordered if r.site == 14 and r.enter and r.parent_invocation == evaluator_id
+                  and r.scope == batch.scope and r.flag == 1 and decode_chain(r)]
+        exact = (len(decode) == 1 and events[decode[0].event_id][1].sequence < a.sequence and
+                 a.count == decode[0].count * 3 and a.count > 0 and a.flag == b.flag == 1 and
+                 a.shape == b.shape == "0" and a.base == a.auxiliary and b.base == b.auxiliary)
+        numeric_witnesses.append({
+            "epoch": batch.capture_epoch, "scope": batch.scope, "headPart": batch.head_part,
+            "batch": batch.event_id, "evaluator": evaluator_id, "geometry": batch.dispatch_geometry,
+            "morphData": batch.morph_data, "components": a.count, "backend": evaluator.node,
+            "floatStatus": numeric_status.get(a.flag, "UNKNOWN"), "packedStatus": numeric_status.get(b.flag, "UNKNOWN"),
+            "floatMismatchCount": int(a.shape), "packedMismatchCount": int(b.shape),
+            "nativeFloatExpectedHash": a.base, "nativeFloatActualHash": a.auxiliary, "hypotheticalMergedFloatHash": a.resource_argument,
+            "nativePackedExpectedHash": b.base, "nativePackedActualHash": b.auxiliary, "hypotheticalMergedPackedHash": b.resource_argument,
+            "nativeNumericExact": exact, "proxyExecuted": False, "ownershipQualified": False,
+            "synchronizationQualified": False, "qualified": False})
     reentrant_rows = sum(1 for row in ordered if row.nesting > 0)
     unknown_rows = sum(
         1 for row in ordered if "UNKNOWN" in (row.generation, row.buffer)
@@ -580,6 +627,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                     for field in ("flag", "shape", "geometry", "base", "resource_argument", "auxiliary", "count", "node", "dispatch_geometry", "morph_data"))
         ],
         "lifetimeWitnesses": lifetime_witnesses,
+        "numericWitnesses": numeric_witnesses,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

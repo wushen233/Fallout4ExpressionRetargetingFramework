@@ -474,7 +474,11 @@ namespace ferf::runtime
         constexpr Region regions[]{
             { 0x1BC3460, 0x24, 0x757E417A9B2CEA5Eull },
             { 0x1BC3490, 0x27, 0x6DE5CF377030F7D9ull },
-            { 0x1D27930, 0x81, 0xB4DEA3E39E15F0F8ull }
+            { 0x1D27930, 0x81, 0xB4DEA3E39E15F0F8ull },
+            { 0x6822C8, 0x2A5, 0xEF101CF35EDB3D50ull },
+            { 0x682A90, 0x4C0, 0xEE935A01F26A0B6Aull },
+            { 0x6945C0, 0x9E, 0xAB37703439D19493ull },
+            { 0x2CEAEA0, 0x40, 0x2DDA9C89E5E79E2Dull }
         };
         for (const auto& region : regions) {
             const auto address = moduleBase + region.rva;
@@ -493,6 +497,8 @@ namespace ferf::runtime
         std::string reason;
         return VerifyCallSite(moduleBase, 0x683DFB, 0x682290, reason) &&
             VerifyCallSite(moduleBase, 0x682366, 0x1D27930, reason) &&
+            VerifyCallSite(moduleBase, 0x68251E, 0x1BC3650, reason) &&
+            VerifyCallSite(moduleBase, 0x682528, 0x1BC3540, reason) &&
             VerifyCallSite(moduleBase, 0x1BC3708, 0x1BC40C0, reason) &&
             VerifyCallSite(moduleBase, 0x1BC372B, 0x1BC40C0, reason) &&
             VerifyCallSite(moduleBase, 0x1BC374E, 0x1BC40C0, reason);

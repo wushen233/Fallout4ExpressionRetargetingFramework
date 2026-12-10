@@ -103,6 +103,7 @@ namespace ferf::diagnostics
                 .base = reinterpret_cast<std::uintptr_t>(a_source), .resourceArgument = a_stride,
                 .count = a_count}, [&] {
                     g_dynamicCopy(a_source, a_destination, a_count, a_stride);
+                    retarget::OnDecoded(a_destination, a_count);
                 }, [&](TraceEvent& entry) {
                     entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride, entry);
                 });
@@ -216,6 +217,32 @@ namespace ferf::diagnostics
                     g_featureCommit, a_geometry, a_base, a_auxiliary, a_flag);
                 retarget::OnCommitReturn(a_geometry);
             });
+        }
+
+        // These two call sites are inside the native evaluator's outer geometry
+        // lock. Preserve original ABI and forward exactly once.
+        template<class Forward>
+        void ObserveNumericCommit(void* geometry, const void* xyz, Forward&& forward) noexcept
+        {
+            TraceEvent before{.thread = GetCurrentThreadId()};
+            const bool sampled = g_capture.HasActiveFrame() && retarget::BeginNumericCommit(geometry, xyz, before);
+            if (sampled) { g_capture.Observe(before, [] {}); }
+            forward();
+            if (sampled) {
+                TraceEvent after{.thread = GetCurrentThreadId()};
+                retarget::EndNumericCommit(geometry, after);
+                g_capture.Observe(after, [] {});
+            }
+        }
+
+        void OnEvaluatorNormalCommit(void* geometry, const void* xyz, std::uint8_t flag) noexcept
+        {
+            ObserveNumericCommit(geometry, xyz, [&] { ForwardNormalCommit(g_normalCommit, geometry, xyz, flag); });
+        }
+
+        void OnEvaluatorFeatureCommit(void* geometry, const void* xyz, const void* aux, std::uint8_t flag) noexcept
+        {
+            ObserveNumericCommit(geometry, xyz, [&] { ForwardFeatureCommit(g_featureCommit, geometry, xyz, aux, flag); });
         }
 
         void OnHeadBatch(void* a_node, void* a_context) noexcept
@@ -378,6 +405,10 @@ namespace ferf::diagnostics
         if (executor) {
             sites.push_back({a_moduleBase + 0x682366, a_moduleBase + 0x1D27930,
                 reinterpret_cast<void*>(&OnDynamicCopy)});
+            sites.push_back({a_moduleBase + 0x68251E, a_moduleBase + 0x1BC3650,
+                reinterpret_cast<void*>(&OnEvaluatorFeatureCommit)});
+            sites.push_back({a_moduleBase + 0x682528, a_moduleBase + 0x1BC3540,
+                reinterpret_cast<void*>(&OnEvaluatorNormalCommit)});
         }
         return sites;
     }
