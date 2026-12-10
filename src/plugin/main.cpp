@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "diagnostics.h"
+#include "observers.h"
 #include "ferf/version.h"
 #include "runtime_gate.h"
 
@@ -60,12 +61,14 @@ namespace
                     config.enableCapture ? "" : "EnableCapture=1 ",
                     config.valid ? "" : "valid CaptureGeometry");
             }
-            const auto qualification = ferf::runtime::VerifyQualificationSites(base);
-            if (!configReady || qualification.failed != 0) {
+            const auto qualification = ferf::runtime::VerifyQualificationSites(base, config.allowVerifiedCET);
+            if (!configReady || qualification.failed != 0 ||
+                qualification.backend == ferf::runtime::EvaluatorBackend::UnknownModified) {
                 REX::ERROR("[FERF] qualification refused configurationReady={} fingerprintFailures={}",
                     configReady, qualification.failed);
                 return true;
             }
+            ferf::diagnostics::SetEvaluatorBackend(qualification.backend);
         }
         if (config.enableDispatcherHook || config.enableResetObserver) {
             if (!config.valid || (config.captureWeights && (!config.enableDispatcherHook || !config.enableCapture))) {

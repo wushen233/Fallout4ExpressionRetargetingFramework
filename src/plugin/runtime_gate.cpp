@@ -212,7 +212,114 @@ namespace ferf::runtime
             matches(0x685E30, singleSetup) && matches(0x685E8B, singleArgs);
     }
 
-    QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase)
+    namespace
+    {
+        constexpr std::uint64_t kEvaluatorHash = 0x483026B38F329DCFull;
+
+        std::uint64_t HashBytes(std::span<const unsigned char> bytes) noexcept
+        {
+            std::uint64_t hash = 0xCBF29CE484222325ull;
+            for (const auto byte : bytes) {
+                hash = (hash ^ byte) * 0x100000001B3ull;
+            }
+            return hash;
+        }
+
+        template<class Storage>
+        bool ReadCurrent(std::uintptr_t address, Storage& bytes) noexcept
+        {
+            SIZE_T size = 0;
+            return address != 0 && ReadProcessMemory(GetCurrentProcess(),
+                reinterpret_cast<const void*>(address), &bytes, sizeof(bytes), &size) && size == sizeof(bytes);
+        }
+
+        std::uintptr_t JumpTarget(std::uintptr_t address) noexcept
+        {
+            std::array<unsigned char, 6> bytes{};
+            if (!ReadCurrent(address, bytes)) {
+                return 0;
+            }
+            std::int32_t displacement = 0;
+            if (bytes[0] == 0xE9) {
+                std::memcpy(&displacement, bytes.data() + 1, sizeof(displacement));
+                return address + 5 + static_cast<std::intptr_t>(displacement);
+            }
+            if (bytes[0] == 0xFF && bytes[1] == 0x25) {
+                std::memcpy(&displacement, bytes.data() + 2, sizeof(displacement));
+                std::uintptr_t target = 0;
+                if (ReadCurrent(address + 6 + static_cast<std::intptr_t>(displacement), target)) {
+                    return target;
+                }
+            }
+            return 0;
+        }
+    }
+
+    std::string_view BackendName(EvaluatorBackend backend) noexcept
+    {
+        switch (backend) {
+        case EvaluatorBackend::VanillaNative: return "VanillaNative";
+        case EvaluatorBackend::VerifiedCET: return "VerifiedCET";
+        default: return "UnknownModified";
+        }
+    }
+
+    EvaluatorBackend IdentifyEvaluatorBackend(std::uintptr_t moduleBase) noexcept
+    {
+        constexpr auto unknown = EvaluatorBackend::UnknownModified;
+        const auto entry = moduleBase + 0x682290;
+        std::array<unsigned char, 0x38> native{};
+        if (!ReadCurrent(entry, native)) {
+            return unknown;
+        }
+        if (HashBytes(native) == kEvaluatorHash) {
+            return EvaluatorBackend::VanillaNative;
+        }
+        if (native[0] != 0xE9 || native[5] != 0xCC || native[6] != 0xCC) {
+            return unknown;
+        }
+        const auto relay = JumpTarget(entry);
+        std::uint16_t relayOpcode = 0;
+        if (!ReadCurrent(relay, relayOpcode) || relayOpcode != 0x25FF) {
+            return unknown;
+        }
+        const auto target = JumpTarget(relay);
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!target || !VirtualQuery(reinterpret_cast<const void*>(target), &memory, sizeof(memory)) ||
+            memory.Type != MEM_IMAGE) {
+            return unknown;
+        }
+        const auto module = reinterpret_cast<std::uintptr_t>(memory.AllocationBase);
+        if (target != module + 0x4AA80) {
+            return unknown;
+        }
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        if (!ReadCurrent(module, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+            dos.e_lfanew <= 0 || dos.e_lfanew >= 0x1000 ||
+            !ReadCurrent(module + dos.e_lfanew, nt) || nt.Signature != IMAGE_NT_SIGNATURE ||
+            nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt.FileHeader.TimeDateStamp != 0x6B0D9E9A || nt.OptionalHeader.SizeOfImage != 0xBBA000) {
+            return unknown;
+        }
+        std::array<unsigned char, 0x214> wrapper{};
+        if (!ReadCurrent(target, wrapper) || HashBytes(wrapper) != 0x0C4B08CB2614BD83ull) {
+            return unknown;
+        }
+
+        // Validate the wrapper's original-function slot without invoking it.
+        // The stolen bytes and unchanged suffix must reconstruct the audited entry.
+        std::uintptr_t original = 0;
+        std::array<unsigned char, 7> stolen{};
+        if (!ReadCurrent(module + 0x7B6E28, original) || !ReadCurrent(original, stolen) ||
+            JumpTarget(original + stolen.size()) != entry + stolen.size()) {
+            return unknown;
+        }
+        std::ranges::copy(stolen, native.begin());
+        return HashBytes(native) == kEvaluatorHash ? EvaluatorBackend::VerifiedCET : unknown;
+    }
+
+    QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase, bool allowCet)
     {
         struct Fingerprint
         {
@@ -227,14 +334,6 @@ namespace ferf::runtime
             {"ApplyMorphs", 0x683C90, 0x170, 0x56E106C9130835A7ull},
             {"GeometryEvaluator", 0x682290, 0x38, 0x483026B38F329DCFull}
         };
-        const auto fnv = [](std::span<const unsigned char> bytes) {
-            auto hash = std::uint64_t{0xCBF29CE484222325ull};
-            for (const auto byte : bytes) {
-                hash = (hash ^ byte) * 0x100000001B3ull;
-            }
-            return hash;
-        };
-
         // The mapped executable is a diagnostic reference only. Its region
         // must match the existing audited fingerprint before any byte comparison.
         std::array<wchar_t, 32768> path{};
@@ -261,6 +360,9 @@ namespace ferf::runtime
             disk != nullptr);
 
         QualificationResult result;
+        result.backend = IdentifyEvaluatorBackend(moduleBase);
+        REX::INFO("[FERF] evaluator backend={} allowVerifiedCET={} numericalQualification=false writeEligible=false",
+            BackendName(result.backend), allowCet);
         for (const auto& region : regions) {
             const auto address = moduleBase + region.rva;
             MEMORY_BASIC_INFORMATION page{};
@@ -271,14 +373,17 @@ namespace ferf::runtime
             const auto readable = queried && IsReadable(address, region.extent) &&
                 ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
                     live.data(), live.size(), &read) && read == live.size();
-            const auto actual = readable ? fnv(live) : 0;
+            const auto actual = readable ? HashBytes(live) : 0;
             const auto passed = readable && actual == region.expected;
-            result.failed += !passed;
+            const bool verifiedCet = region.rva == 0x682290 && readable && allowCet &&
+                result.backend == EvaluatorBackend::VerifiedCET;
+            result.failed += !passed && !verifiedCet;
             REX::INFO("[FERF] QualificationRegion={} RVA=0x{:X} Size=0x{:X} ExpectedFNV={:016X} "
-                "ActualFNV={} Readable={} VirtualQuery={} State=0x{:X} Protect=0x{:X} Result={}",
+                "ActualFNV={} Readable={} VirtualQuery={} State=0x{:X} Protect=0x{:X} Result={} Qualification={}",
                 region.name, region.rva, region.extent, region.expected,
                 readable ? std::format("{:016X}", actual) : "UNAVAILABLE",
-                readable, queried, page.State, page.Protect, passed ? "PASS" : "FAIL");
+                readable, queried, page.State, page.Protect, passed ? "PASS" : "FAIL",
+                verifiedCet ? "CET_READ_ONLY" : passed ? "NATIVE" : "REJECTED");
 
             if (passed || !readable || !disk) {
                 continue;
@@ -294,7 +399,7 @@ namespace ferf::runtime
                 REX::WARN("[FERF] {} difference unavailable: disk region unreadable", region.name);
                 continue;
             }
-            const auto diskHash = fnv(expected);
+            const auto diskHash = HashBytes(expected);
             if (diskHash != region.expected) {
                 REX::WARN("[FERF] {} difference unavailable: disk FNV={:016X} differs from audited reference",
                     region.name, diskHash);

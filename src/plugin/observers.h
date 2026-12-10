@@ -9,6 +9,7 @@
 
 namespace ferf::diagnostics
 {
+    void SetEvaluatorBackend(runtime::EvaluatorBackend backend) noexcept;
     void ConfigureNativeSnapshots(bool enabled) noexcept;
     [[nodiscard]] Capture& GetCapture() noexcept;
     void InstallObserverPointers(

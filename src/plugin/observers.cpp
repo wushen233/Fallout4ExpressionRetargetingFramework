@@ -13,6 +13,8 @@ namespace ferf::diagnostics
 
         using EvaluatorFn = void (*)(std::uint32_t, const void*, const void*, const float*, void*);
         using BasisWriterFn = void* (*)(void*, std::size_t, const void*, std::size_t, std::size_t);
+        std::uintptr_t g_moduleBase = 0;
+        runtime::EvaluatorBackend g_expectedBackend = runtime::EvaluatorBackend::UnknownModified;
         EvaluatorFn g_evaluator = nullptr;
         BasisWriterFn g_basisWriter = nullptr;
 
@@ -26,6 +28,12 @@ namespace ferf::diagnostics
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry), .count = count };
             g_capture.Observe(event, [&] { g_evaluator(count, records, auxiliary, weights, geometry); },
                 [&](TraceEvent& entry) {
+                    const auto backend = runtime::IdentifyEvaluatorBackend(g_moduleBase);
+                    if (backend != g_expectedBackend || backend == runtime::EvaluatorBackend::UnknownModified) {
+                        entry.node = 3;
+                        return;
+                    }
+                    entry.node = static_cast<unsigned>(backend);
                     // The audited caller initializes one pointer slot per input.
                     // Each resolved record consumes at most one slot from that prefix.
                     if (!auxiliary || count == 0 || count > kNativeChannelCount) {
@@ -205,6 +213,8 @@ namespace ferf::diagnostics
         }
     }
 
+    void SetEvaluatorBackend(runtime::EvaluatorBackend backend) noexcept { g_expectedBackend = backend; }
+
     void ConfigureNativeSnapshots(bool enabled) noexcept { g_captureWeights = enabled; }
 
     Capture& GetCapture() noexcept
@@ -216,6 +226,7 @@ namespace ferf::diagnostics
         std::uintptr_t a_moduleBase,
         const runtime::Profile& a_profile) noexcept
     {
+        g_moduleBase = a_moduleBase;
         g_evaluator = reinterpret_cast<EvaluatorFn>(a_moduleBase + 0x682290);
         g_basisWriter = reinterpret_cast<BasisWriterFn>(a_moduleBase + 0x1BC40C0);
         g_resolveHeadPart = reinterpret_cast<ResolveHeadPartFn>(a_moduleBase + a_profile.resolveHeadPartRva);

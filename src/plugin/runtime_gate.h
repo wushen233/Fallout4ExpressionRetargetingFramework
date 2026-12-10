@@ -44,12 +44,17 @@ namespace ferf::runtime
 
     [[nodiscard]] const Profile& Select(const REL::Version& a_version) noexcept;
     [[nodiscard]] bool VerifyWeightCallers(std::uintptr_t moduleBase) noexcept;
+    enum class EvaluatorBackend : std::uint8_t { UnknownModified, VanillaNative, VerifiedCET };
+    [[nodiscard]] EvaluatorBackend IdentifyEvaluatorBackend(std::uintptr_t moduleBase) noexcept;
+    [[nodiscard]] std::string_view BackendName(EvaluatorBackend backend) noexcept;
+
     struct QualificationResult
     {
         unsigned failed = 0;
+        EvaluatorBackend backend = EvaluatorBackend::UnknownModified;
     };
 
-    [[nodiscard]] QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase);
+    [[nodiscard]] QualificationResult VerifyQualificationSites(std::uintptr_t moduleBase, bool allowCet);
     [[nodiscard]] bool VerifyImage(
         const Profile& a_profile,
         std::uintptr_t a_moduleBase,

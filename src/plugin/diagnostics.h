@@ -18,6 +18,7 @@ namespace ferf::diagnostics
         unsigned captureDurationMs = 500;
         std::uintptr_t captureGeometry = 0;
         bool qualifyResource = false;
+        bool allowVerifiedCET = false;
         bool valid = true;
     };
 

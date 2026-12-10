@@ -116,15 +116,16 @@ namespace ferf::diagnostics
             std::clamp(GetPrivateProfileIntW(L"Diagnostics", L"CaptureDurationMs", 500, path.c_str()), 1u, 5000u),
             token,
             GetPrivateProfileIntW(L"Diagnostics", L"QualifyResource", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"AllowVerifiedCET", 0, path.c_str()) == 1,
             valid
         };
         if (logSource) {
             REX::INFO("[FERF] INI effective EnableDispatcherHook={} EnableResetObserver={} "
                 "EnableCapture={} CaptureWeights={} QualifyResource={} CaptureDurationMs={} "
-                "CaptureGeometry=0x{:X} CaptureGeometryValid={} CaptureOnSave={} CaptureOnLoad={}",
+                "CaptureGeometry=0x{:X} CaptureGeometryValid={} CaptureOnSave={} CaptureOnLoad={} AllowVerifiedCET={}",
                 config.enableDispatcherHook, config.enableResetObserver, config.enableCapture,
                 config.captureWeights, config.qualifyResource, config.captureDurationMs,
-                config.captureGeometry, config.valid, config.captureOnSave, config.captureOnLoad);
+                config.captureGeometry, config.valid, config.captureOnSave, config.captureOnLoad, config.allowVerifiedCET);
         }
         return config;
     }

@@ -325,11 +325,13 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                 }
                 if resolver.morph_data == batch_call.morph_data != "0" and len(evaluators) == 1:
                     evaluator = evaluators[0]
-                    if evaluator.dispatch_geometry == shape:
+                    if evaluator.dispatch_geometry == shape and evaluator.node != "3":
                         resource_witnesses.append({
                             "scope": scope, "part": part, "geometry": shape,
                             "morphData": resolver.morph_data, "recordCount": evaluator.count,
                             "hasEvaluatorAuxArray": evaluator.auxiliary != "0",
+                            "evaluatorBackend": {"1": "VanillaNative", "2": "VerifiedCET"}.get(evaluator.node, "UNKNOWN"),
+                            "numericalQualification": False,
                             "nonnullEvaluatorAuxSlots": int(evaluator.shape) if evaluator.flag == 1 else None,
                             "basisFirstVertex": packed,
                             "basisFirstVertexMatches": len(packed) == 3 and all(
