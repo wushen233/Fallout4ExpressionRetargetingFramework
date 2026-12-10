@@ -132,7 +132,7 @@ namespace ferf::diagnostics
                 [](TraceEvent&) {}, [&](TraceEvent& exit) {
                     exit.morphData = reinterpret_cast<std::uintptr_t>(result);
                 });
-            retarget::EndPart();
+            retarget::EndPart(result);
             return result;
         }
 
@@ -230,7 +230,10 @@ namespace ferf::diagnostics
             g_capture.Observe(event, [&] {
                 retarget::BeginDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
-                retarget::EndDispatch(g_evaluator);
+                TraceEvent witness{.thread = GetCurrentThreadId()};
+                if (retarget::EndDispatch(witness)) {
+                    g_capture.Observe(witness, [] {});
+                }
             }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }
 

@@ -1,4 +1,5 @@
 #include "ferf/retarget_state.h"
+#include "ferf/packed_diff.h"
 #include "ferf/tri_resource.h"
 
 #include <algorithm>
@@ -67,6 +68,23 @@ namespace
 bool TestTriResourceAndExecutor()
 {
     using namespace ferf;
+    std::array<std::uint8_t, 54> raw{};
+    std::fill_n(raw.begin() + 24, 24, 1);
+    raw[48] = 7;
+    const auto compacted = CompactPrimaryDiff(raw, 9, 0.01F);
+    if (!compacted || compacted->packedVertices != 5 || compacted->runCount != 2 ||
+        compacted->bytes.size() != 32 || compacted->bytes[24] != 7 ||
+        compacted->bytes[30] != 0xFF || compacted->bytes[31] != 1 ||
+        !compacted->Matches(9, 5, 2, 0.01F, compacted->bytes)) {
+        return false;
+    }
+    auto altered = compacted->bytes;
+    altered[1] ^= 1;
+    if (compacted->Matches(9, 5, 2, 0.01F, altered) ||
+        compacted->Matches(9, 5, 2, std::numeric_limits<float>::quiet_NaN(), compacted->bytes) ||
+        CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
+        return false;
+    }
     const auto bytes = BuildTri();
     TriResource resource;
     std::string reason;

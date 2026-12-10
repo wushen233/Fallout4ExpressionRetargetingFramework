@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime_gate.h"
+#include "ferf/diagnostic_capture.h"
 
 #include <array>
 #include <cstddef>
@@ -48,7 +49,7 @@ namespace ferf::retarget
     void BeginUpdate(void* a_node) noexcept;
     void EndUpdate() noexcept;
     void BeginPart(void* a_shape) noexcept;
-    void EndPart() noexcept;
+    void EndPart(void* morphData) noexcept;
     void OnReset(void* a_shape) noexcept;
     void OnCommitBegin(void* a_geometry) noexcept;
     void OnCommitReturn(void* a_geometry) noexcept;
@@ -67,7 +68,7 @@ namespace ferf::retarget
         const std::uint32_t* a_indices,
         const float* a_weights,
         void* a_geometry) noexcept;
-    void EndDispatch(EvaluatorFn a_evaluator) noexcept;
+    bool EndDispatch(diagnostics::TraceEvent& witness) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,
         const void* a_records,

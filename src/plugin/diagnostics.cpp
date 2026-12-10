@@ -160,7 +160,8 @@ namespace ferf::diagnostics
         case hook::Status::Installed:
             g_siteMask = (a_config.enableDispatcherHook ? 0x060u : 0u) |
                          (a_config.enableResetObserver ? 0x39Fu : 0u) |
-                         (a_config.qualifyResource ? 0x3C00u : 0u);
+                         (a_config.qualifyResource ? 0x3C00u : 0u) |
+                         (retarget::GetStatus().configured ? 0x4000u : 0u);
             g_transaction = std::move(transaction);
             REX::INFO("[FERF] observer install status=INSTALLED siteMask={:03X}", g_siteMask);
             return true;

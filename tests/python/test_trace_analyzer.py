@@ -38,6 +38,9 @@ def test_cpp_export_to_analyzer(traces):
     assert result["unknownHeadPartCalls"] == 0
     assert len(result["strictWitnesses"]) == 2
     assert len(result["resourceWitnesses"]) == 2
+    assert len(result["retargetDecodeWitnesses"]) == 2
+    assert len(result["retargetPlanWitnesses"]) == 2
+    assert all(not witness["qualified"] for witness in result["retargetPlanWitnesses"])
     assert all(row["basisFirstVertexMatches"] and row["nonnullEvaluatorAuxSlots"] == 1
                for row in result["resourceWitnesses"])
     assert result["tokenLocalOmittedChannels"] == {17: 1}
@@ -72,6 +75,8 @@ def test_adversarial_trace_integrity(traces, edit):
     result = analyze(rows, meta)
     assert result["completeScopes"] == 0
     assert result["incompleteScopes"] == 1
+    assert result["retargetDecodeWitnesses"] == []
+    assert result["retargetPlanWitnesses"] == []
     assert result["correlatedHeadParts"] == 0
 
 

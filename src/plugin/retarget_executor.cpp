@@ -3,6 +3,7 @@
 #include "retarget_executor.h"
 
 #include "ferf/packed_basis.h"
+#include "ferf/packed_diff.h"
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
 
@@ -58,9 +59,12 @@ namespace ferf::retarget
             bool target = false;
             void* node = nullptr;
             void* currentShape = nullptr;
+            void* resolvedMorphData = nullptr;
             unsigned targetCandidates = 0;
             bool targetAmbiguous = false;
             bool resetEntered = false;
+            std::uint32_t actor = 0;
+            std::uint32_t race = 0;
             bool commitOpen = false;
             bool commitObserved = false;
             bool commitReturned = false;
@@ -79,6 +83,12 @@ namespace ferf::retarget
             bool bindingStable = false;
             bool topologyMatch = false;
             bool evaluatorCalled = false;
+            bool completeResolution = false;
+            bool prefixMatch = false;
+            bool actualAuxEligible = false;
+            unsigned evaluatorEntries = 0;
+            unsigned decodeBasis = 0;
+            std::uint32_t actualCount = 0;
             bool injected = false;
             bool zeroFallback = false;
             void* morphData = nullptr;
@@ -106,6 +116,7 @@ namespace ferf::retarget
             Config config;
             Status status;
             TriResource asset;
+            std::optional<PackedDiff> packedProxy;
             const TriMorphRecord* assetRecord = nullptr;
             std::uint32_t sourceChannel = 0;
             std::size_t assetVertexCount = 0;
@@ -146,6 +157,7 @@ namespace ferf::retarget
                 config = {};
                 status = {};
                 asset = {};
+                packedProxy.reset();
                 assetRecord = nullptr;
                 sourceChannel = 0;
                 assetVertexCount = 0;
@@ -171,6 +183,8 @@ namespace ferf::retarget
         Runtime g_runtime;
         inline thread_local unsigned t_updateDepth = 0;
         inline thread_local UpdateState t_update;
+        inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 7> t_packedScratch;
+        inline thread_local std::array<std::uint8_t, 256 * 1024> t_topologyScratch;
         inline thread_local DispatchState t_dispatch;
 
         template<class T>
@@ -252,13 +266,19 @@ namespace ferf::retarget
                 return false;
             }
             const auto width = available / count;
+            if (available != count * width || available > t_topologyScratch.size()) {
+                return false;
+            }
             const auto* data = static_cast<const std::uint8_t*>(indexBuffer->data) + indexBuffer->dataOffset;
+            if (!ReadBytes(reinterpret_cast<std::uintptr_t>(data), t_topologyScratch.data(), available)) {
+                return false;
+            }
             auto hash = std::uint64_t{ 0xCBF29CE484222325ull };
             const auto mix = [&](std::uint8_t byte) { hash = (hash ^ byte) * 0x100000001B3ull; };
             for (std::size_t index = 0; index < count; ++index) {
                 std::uint32_t value = 0;
-                if (!ReadBytes(reinterpret_cast<std::uintptr_t>(data + index * width), &value, width) ||
-                    value >= a_expectedVertices) {
+                std::memcpy(&value, t_topologyScratch.data() + index * width, width);
+                if (value >= a_expectedVertices) {
                     return false;
                 }
                 for (unsigned byte = 0; byte < 4; ++byte) {
@@ -335,8 +355,17 @@ namespace ferf::retarget
             for (std::uint32_t input = 0; input < a_count; ++input) {
                 const auto channel = a_indices[input];
                 if (channel >= kNativeChannelCount || !std::isfinite(a_weights[input]) ||
-                    a_weights[input] <= 0.0F || a_weights[input] > 1.0F) {
-                    continue;
+                    a_weights[input] < 0.0F || a_weights[input] > 1.0F) {
+                    return false;
+                }
+                if (auxiliary) {
+                    std::uintptr_t entry = 0;
+                    if (!ReadRaw(auxiliary + channel * sizeof(std::uintptr_t), entry)) {
+                        return false;
+                    }
+                    if (entry != 0) {
+                        a_resolved.auxiliarySupported = false;
+                    }
                 }
                 std::uint32_t index = kSecondaryLimit;
                 for (std::size_t mapOffset = 0; mapOffset + 1 < channelMap.size(); mapOffset += 2) {
@@ -354,7 +383,7 @@ namespace ferf::retarget
                 std::uintptr_t record = 0;
                 if (index < kPrimaryLimit) {
                     if (index >= primaryCount) {
-                        continue;
+                        return false;
                     }
                     record = primary + index * kPrimaryStride;
                 } else {
@@ -366,15 +395,6 @@ namespace ferf::retarget
                 if (!ReadNativeRecord(record, view) || !view.supported) {
                     a_resolved.recordsSupported = false;
                     continue;
-                }
-                if (auxiliary) {
-                    std::uintptr_t entry = 0;
-                    if (!ReadRaw(auxiliary + channel * sizeof(std::uintptr_t), entry)) {
-                        return false;
-                    }
-                    if (entry != 0) {
-                        a_resolved.auxiliarySupported = false;
-                    }
                 }
                 if (a_resolved.count == a_resolved.records.size()) {
                     return false;
@@ -423,6 +443,18 @@ namespace ferf::retarget
             float scale = 0.0F;
             if (!ReadRaw(a_record + 0x28, scale) ||
                 !std::isfinite(scale) || scale != g_runtime.assetRecord->scale) {
+                return false;
+            }
+            std::uint32_t dataPresent = 0;
+            if (!g_runtime.packedProxy || !ReadRaw(a_record + 0x20, dataPresent) || dataPresent == 0 ||
+                g_runtime.packedProxy->bytes.size() > t_packedScratch.size() ||
+                view.packedVertices != g_runtime.packedProxy->packedVertices ||
+                view.runs != g_runtime.packedProxy->runCount) {
+                return false;
+            }
+            const auto observed = std::span(t_packedScratch).first(g_runtime.packedProxy->bytes.size());
+            if (!ReadBytes(view.data, observed.data(), observed.size()) ||
+                !g_runtime.packedProxy->Matches(view.modelVertices, view.packedVertices, view.runs, scale, observed)) {
                 return false;
             }
             const auto geometry = static_cast<RE::BSTriShape*>(a_geometry);
@@ -655,6 +687,12 @@ namespace ferf::retarget
             g_runtime.status.reason = "custom record delta extent is invalid";
             return g_runtime.status;
         }
+        g_runtime.packedProxy = CompactPrimaryDiff(g_runtime.assetRecord->delta,
+            g_runtime.asset.vertexCount, g_runtime.assetRecord->scale);
+        if (!g_runtime.packedProxy) {
+            g_runtime.status.reason = "proxy TRI DIFF compaction rejected";
+            return g_runtime.status;
+        }
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;
         g_runtime.status.assetValid = true;
         g_runtime.status.shadowReady = true;
@@ -681,9 +719,14 @@ namespace ferf::retarget
         t_update.active = true;
         t_update.node = a_node;
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
-        auto* ref = form ? form->IsReference() : nullptr;
+        auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
         auto* faceNode = ref ? ref->GetFaceNodeSkinned() : nullptr;
         t_update.target = faceNode && a_node == faceNode;
+        if (t_update.target) {
+            const auto* actor = static_cast<RE::Actor*>(ref);
+            t_update.actor = actor->GetFormID();
+            t_update.race = actor->race ? actor->race->GetFormID() : 0;
+        }
     }
 
     void EndUpdate() noexcept
@@ -696,6 +739,7 @@ namespace ferf::retarget
     void BeginPart(void* a_shape) noexcept
     {
         if (t_updateDepth != 1) { return; }
+        t_update.resolvedMorphData = nullptr;
         if (!t_update.active || !t_update.target || !a_shape) {
             return;
         }
@@ -722,10 +766,9 @@ namespace ferf::retarget
         }
     }
 
-    void EndPart() noexcept
+    void EndPart(void* morphData) noexcept
     {
-        // The part witness remains valid until the next ResolveHeadPart in
-        // the same native update, because reset/head-batch are sibling calls.
+        if (t_updateDepth == 1) { t_update.resolvedMorphData = morphData; }
     }
 
     void OnReset(void* a_shape) noexcept
@@ -809,16 +852,19 @@ namespace ferf::retarget
         }
         if (reinterpret_cast<std::uintptr_t>(source) != t_update.basisBase ||
             count != g_runtime.assetVertexCount || stride != t_update.basisStride) {
-            return 2;
+            t_dispatch.decodeBasis = 2;
+                return 2;
         }
         const auto* positions = static_cast<const std::uint8_t*>(source);
         for (std::size_t vertex = 0; vertex < count; ++vertex) {
             std::array<std::uint16_t, 3> packed{};
             std::memcpy(packed.data(), positions + vertex * stride, sizeof(packed));
             if (!std::equal(packed.begin(), packed.end(), t_update.basisExpected.begin() + vertex * 3)) {
+                t_dispatch.decodeBasis = 2;
                 return 2;
             }
         }
+        t_dispatch.decodeBasis = 1;
         return 1;
     }
 
@@ -860,7 +906,8 @@ namespace ferf::retarget
         t_dispatch.proxy = EvaluateSingleSource(
             g_runtime.graph, g_runtime.sourceChannel,
             t_dispatch.sourceWeights, t_dispatch.sourcePresent);
-        if (!ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved) ||
+        t_dispatch.completeResolution = ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved);
+        if (!t_dispatch.completeResolution || a_morphData != t_update.resolvedMorphData ||
             !g_runtime.status.assetValid) {
             return;
         }
@@ -886,10 +933,11 @@ namespace ferf::retarget
         void* a_geometry,
         EvaluatorFn) noexcept
     {
-        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || a_geometry != t_dispatch.geometry ||
-            runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend) {
+        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || a_geometry != t_dispatch.geometry) {
             return false;
         }
+        ++t_dispatch.evaluatorEntries;
+        t_dispatch.actualCount = a_count;
         if (t_dispatch.evaluatorCalled) {
             if (t_dispatch.injected) {
                 REX::CRITICAL("[FERF] retarget executor observed a second evaluator entry after injection");
@@ -898,6 +946,7 @@ namespace ferf::retarget
             return false;
         }
         t_dispatch.evaluatorCalled = true;
+        if (runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend) { return false; }
         if (!t_update.resetEntered || !t_update.commitReturned || !t_update.basisValid ||
             g_runtime.stickyWriteDisabled.load() || !t_dispatch.proxyRecord ||
             !t_dispatch.resolved.recordsSupported || !t_dispatch.resolved.auxiliarySupported ||
@@ -923,6 +972,7 @@ namespace ferf::retarget
                 return false;
             }
         }
+        t_dispatch.prefixMatch = true;
         if (a_auxiliary) {
             if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_auxiliary), auxiliary.data(),
                     a_count * sizeof(std::uintptr_t))) {
@@ -937,6 +987,7 @@ namespace ferf::retarget
             }
         }
 
+        t_dispatch.actualAuxEligible = true;
         RetargetPlan plan;
         if (BuildAdditivePlan(
                 std::span(records).first(a_count),
@@ -957,10 +1008,39 @@ namespace ferf::retarget
         return false;
     }
 
-    void EndDispatch(EvaluatorFn) noexcept
+    bool EndDispatch(diagnostics::TraceEvent& witness) noexcept
     {
-        if (t_updateDepth != 1) { return; }
+        if (t_updateDepth != 1 || !t_dispatch.active) { return false; }
+        const auto backend = runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase);
+        const bool backendMatch = backend == g_runtime.backend &&
+            backend != runtime::EvaluatorBackend::UnknownModified;
+        const bool zero = t_dispatch.evaluatorEntries == 0 && t_dispatch.completeResolution &&
+            t_dispatch.resolved.tableValid && t_dispatch.resolved.count == 0 &&
+            t_dispatch.resolved.recordsSupported && t_dispatch.resolved.auxiliarySupported;
+        const bool candidate = (zero || (t_dispatch.evaluatorEntries == 1 &&
+            t_dispatch.prefixMatch && t_dispatch.actualAuxEligible)) && backendMatch &&
+            t_dispatch.proxyRecord && t_dispatch.topologyMatch && t_dispatch.bindingStable &&
+            t_update.resetEntered && t_update.commitReturned &&
+            t_dispatch.proxy.state == ProxyInputState::Positive;
+        witness.site = diagnostics::Site::RetargetPlan;
+        witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
+        witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
+        witness.geometry = t_dispatch.proxyRecord;
+        witness.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
+        witness.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_dispatch.geometry);
+        witness.base = (static_cast<std::uint64_t>(t_update.actor) << 32) | t_update.race;
+        witness.auxiliary = (static_cast<std::uint64_t>(t_dispatch.proxy.state) << 32) |
+            std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight);
+        witness.count = t_dispatch.actualCount;
+        witness.resourceArgument = (static_cast<std::uint64_t>(t_dispatch.decodeBasis) << 32) |
+            t_dispatch.evaluatorEntries;
+        witness.flag = (t_dispatch.topologyMatch ? 1 : 0) |
+            (t_dispatch.bindingStable ? 2 : 0) | (t_dispatch.prefixMatch ? 4 : 0) |
+            (t_dispatch.actualAuxEligible ? 8 : 0) | (zero ? 16 : 0) |
+            (candidate ? 32 : 0) | (backendMatch ? 64 : 0) |
+            (t_update.commitReturned ? 128 : 0);
         t_dispatch = {};
+        return true;
     }
 
     const Status& GetStatus() noexcept

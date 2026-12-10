@@ -145,8 +145,12 @@ bool ExportTraceFixtures(const char* path)
                     .count = part == 0 ? 2u : 1u};
                 capture.Observe(event, [&] {
                     capture.Observe({.thread = 7, .site = Site::GeometryEvaluator,
-                        .shape = 1, .auxiliary = 90, .dispatchGeometry = 42,
-                        .count = 2, .flag = 1}, [] {});
+                        .shape = 1, .auxiliary = 90, .node = 2, .dispatchGeometry = 42, .count = 2, .flag = 1}, [&] {
+                        capture.Observe({.thread = 7, .site = Site::RetargetDecode,
+                            .resourceArgument = 12, .count = 4, .flag = 1}, [] {});
+                    });
+                    capture.Observe({.thread = 7, .site = Site::RetargetPlan,
+                        .geometry = 123, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});
                 }, snapshot);
             });
         }

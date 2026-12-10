@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 import math
+import struct
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ SITE_NAMES = {
     12: "BasisY",
     13: "BasisZ",
     14: "RetargetDecode",
+    15: "RetargetPlan",
 }
 
 
@@ -192,6 +194,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     omitted_channels = Counter()
     explicit_zero_transitions = Counter()
     reset_parts_without_batch = 0
+    complete_scope_ids = set()
     for scope, scope_rows in scopes.items():
         root = scope_rows[0]
         valid = (
@@ -224,6 +227,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             incomplete_scopes += 1
             continue
         complete_scopes += 1
+        complete_scope_ids.add(scope)
         if summary.get("schema") == 3:
             for row in scope_rows:
                 if row.site not in (5, 6) or not row.enter:
@@ -386,6 +390,31 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
              "stride": row.resource_argument,
              "basis": "MATCH" if row.flag == 1 else "MISMATCH"}
             for row in ordered if row.site == 14 and row.enter and row.flag in (1, 2)
+            and row.scope in complete_scope_ids and len(events[row.parent_invocation]) == 2
+            and events[row.parent_invocation][0].site == 10
+            and events[row.parent_invocation][0].head_part == row.head_part != 0
+            and events[row.parent_invocation][0].node in ("1", "2")
+        ],
+        "retargetPlanWitnesses": [
+            {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
+             "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,
+             "morphData": row.morph_data, "record": row.geometry, "generation": "UNKNOWN",
+             "loadedResource": "UNKNOWN", "actualHDPT": "UNKNOWN",
+             "actor": int(row.base) >> 32, "race": int(row.base) & 0xFFFFFFFF,
+             "inputState": int(row.auxiliary) >> 32,
+             "weight": struct.unpack("<f", struct.pack("<I", int(row.auxiliary) & 0xFFFFFFFF))[0],
+             "nativeCount": row.count, "evaluatorEntries": int(row.resource_argument) & 0xFFFFFFFF,
+             "decodeBasis": {1: "MATCH", 2: "MISMATCH"}.get(int(row.resource_argument) >> 32, "UNKNOWN"),
+             "plannedCount": row.count + 1 if row.flag & 32 else None,
+             "failedGates": [name for bit, name in ((1, "topology"), (2, "bindingStability"),
+                 (64, "backend"), (128, "commit")) if not row.flag & bit] +
+                 [name for bit, name in ((4, "nativePrefix"), (8, "auxiliary"))
+                  if not row.flag & (bit | 16)] + (["record"] if row.geometry == "0" else []),
+             "zeroNative": bool(row.flag & 16), "candidate": bool(row.flag & 32),
+             "qualified": False}
+            for row in ordered if row.site == 15 and row.enter and row.scope in complete_scope_ids
+            and len(events[row.parent_invocation]) == 2 and events[row.parent_invocation][0].site == 5
+            and events[row.parent_invocation][0].head_part == row.head_part != 0
         ],
         "qualifiedDispatchSamples": qualified_dispatches,
         "snapshotStatusCounts": dict(sorted(snapshot_statuses.items())),
