@@ -65,7 +65,8 @@ namespace ferf::retarget
                                diagnostics::TraceEvent& witness) noexcept;
 
     void OnDecoded(void* destination, std::uint32_t count) noexcept;
-    bool BeginNumericCommit(void* geometry, const void* xyz, diagnostics::TraceEvent& witness) noexcept;
+    bool BeginNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature,
+                            diagnostics::TraceEvent& witness) noexcept;
     void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept;
     void BeginDispatch(
         void* a_morphData,
@@ -74,7 +75,7 @@ namespace ferf::retarget
         const float* a_weights,
         void* a_geometry) noexcept;
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 7>& lifetime) noexcept;
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 8>& lifetime) noexcept;
     void InvalidateBinding(bool loadBlocked) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,

@@ -62,6 +62,10 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["lifetimeWitnesses"]) == 2
     assert len(result["numericWitnesses"]) == 2
     assert len(result["numericSummaryWitnesses"]) == 2
+    assert len(result["ownedCommitWitnesses"]) == 2
+    assert [w["ownedReady"] for w in result["ownedCommitWitnesses"]] == [False, True]
+    assert result["ownedCommitWitnesses"][1]["changedPackedComponents"] == 4
+    assert all(not w["proxyExecuted"] and not w["qualified"] for w in result["ownedCommitWitnesses"])
     assert [w["proxyShadowStatus"] for w in result["numericWitnesses"]] == ["SKIPPED_OMITTED", "PREPARED"]
     assert all(w["numericSummaryConsistent"] for w in result["numericWitnesses"])
     assert result["numericWitnesses"][0]["hypotheticalMergedFloatHash"] is None
@@ -229,3 +233,18 @@ def test_numeric_summary_wrong_domain_not_accepted(traces):
     result = analyze(rows, meta)
     assert result["numericSummaryWitnesses"] == []
     assert all(w["numericSummaryConsistent"] is False for w in result["numericWitnesses"])
+
+
+@pytest.mark.parametrize("field,value", [("shape","8"), ("node",str((1 << 32) | 2)),
+    ("base","9999"), ("resource_argument","9999"), ("geometry","999")])
+def test_owned_commit_mismatch_never_ready(traces, field, value):
+    meta, original = traces["events"]
+    rows = [replace(r, **{field: value}) if r.site == 26 and r.flag & 128 else r for r in original]
+    result = analyze(rows, meta)
+    assert not any(w["ownedReady"] for w in result["ownedCommitWitnesses"])
+
+
+def test_owned_commit_wrong_domain_rejected(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, dispatch_geometry="999") if r.site == 26 else r for r in original]
+    assert analyze(rows, meta)["ownedCommitWitnesses"] == []

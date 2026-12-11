@@ -222,10 +222,10 @@ namespace ferf::diagnostics
         // These two call sites are inside the native evaluator's outer geometry
         // lock. Preserve original ABI and forward exactly once.
         template<class Forward>
-        void ObserveNumericCommit(void* geometry, const void* xyz, Forward&& forward) noexcept
+        void ObserveNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature, Forward&& forward) noexcept
         {
             TraceEvent before{.thread = GetCurrentThreadId()};
-            const bool sampled = g_capture.HasActiveFrame() && retarget::BeginNumericCommit(geometry, xyz, before);
+            const bool sampled = g_capture.HasActiveFrame() && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
             if (sampled) { g_capture.Observe(before, [] {}); }
             forward();
             if (sampled) {
@@ -237,12 +237,12 @@ namespace ferf::diagnostics
 
         void OnEvaluatorNormalCommit(void* geometry, const void* xyz, std::uint8_t flag) noexcept
         {
-            ObserveNumericCommit(geometry, xyz, [&] { ForwardNormalCommit(g_normalCommit, geometry, xyz, flag); });
+            ObserveNumericCommit(geometry, xyz, flag, false, [&] { ForwardNormalCommit(g_normalCommit, geometry, xyz, flag); });
         }
 
         void OnEvaluatorFeatureCommit(void* geometry, const void* xyz, const void* aux, std::uint8_t flag) noexcept
         {
-            ObserveNumericCommit(geometry, xyz, [&] { ForwardFeatureCommit(g_featureCommit, geometry, xyz, aux, flag); });
+            ObserveNumericCommit(geometry, xyz, flag, true, [&] { ForwardFeatureCommit(g_featureCommit, geometry, xyz, aux, flag); });
         }
 
         void OnHeadBatch(void* a_node, void* a_context) noexcept
@@ -270,7 +270,7 @@ namespace ferf::diagnostics
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
-                std::array<TraceEvent, 7> lifetime{};
+                std::array<TraceEvent, 8> lifetime{};
                 if (retarget::EndDispatch(witness, topology, comparison, lifetime)) {
                     g_capture.Observe(topology, [] {});
                     g_capture.Observe(comparison, [] {});

@@ -1,5 +1,6 @@
 #pragma once
 #include "ferf/retarget_state.h"
+#include "ferf/packed_diff.h"
 #include <bit>
 #include <cstdint>
 #include <span>
@@ -28,6 +29,25 @@ namespace ferf
         }
         return ProxyShadowStatus::NotAttempted;
     }
+
+    enum class OwnedCommitStatus : std::uint8_t
+    {
+        NotAttempted, Exact, InvalidContext, LockMismatch, InvalidDomain,
+        ArithmeticFailed, FloatMismatch, PackedMismatch, ContextChanged,
+        NativeMismatch, Prepared
+    };
+
+    struct OwnedCommitComparison
+    {
+        OwnedCommitStatus status = OwnedCommitStatus::NotAttempted;
+        std::uint32_t changedFloat = 0, changedPacked = 0;
+    };
+
+    // All spans refer to separate FERF-owned storage. Never forwards a source
+    // pointer to the engine. Compare late application to early shadow.
+    [[nodiscard]] OwnedCommitComparison CompareOwnedCommit(
+        std::span<const float> actualNative, std::span<const float> expectedMerged,
+        std::span<float> scratch, const PackedDiff& owned, float weight) noexcept;
 
     // OG 6945C0 treats exponent 31 as finite, not IEEE half Inf/NaN.
     [[nodiscard]] constexpr float DecodeOgBasis(std::uint16_t h) noexcept

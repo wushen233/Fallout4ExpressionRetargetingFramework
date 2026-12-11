@@ -1,9 +1,56 @@
 #include "ferf/numeric_oracle.h"
+#include "ferf/packed_basis.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 
 namespace ferf
 {
+    OwnedCommitComparison CompareOwnedCommit(
+        std::span<const float> actualNative, std::span<const float> expectedMerged,
+        std::span<float> scratch, const PackedDiff& owned, float weight) noexcept
+    {
+        OwnedCommitComparison result;
+        if (!owned.modelVertices || owned.modelVertices > 65535 ||
+            actualNative.empty() || actualNative.size() != expectedMerged.size() ||
+            actualNative.size() != scratch.size() || actualNative.size() != std::size_t(owned.modelVertices) * 3 ||
+            !std::isfinite(weight) || weight <= 0.0F || weight > 1.0F) {
+            result.status = OwnedCommitStatus::InvalidDomain;
+            return result;
+        }
+        const auto overlaps = [](std::span<const float> a, std::span<const float> b) {
+            const std::less<const float*> less;
+            return less(a.data(), b.data() + b.size()) && less(b.data(), a.data() + a.size());
+        };
+        if (overlaps(actualNative,scratch) || overlaps(expectedMerged,scratch) ||
+            overlaps(actualNative,expectedMerged) ||
+            !std::all_of(actualNative.begin(),actualNative.end(),[](float v){ return std::isfinite(v); }) ||
+            !std::all_of(expectedMerged.begin(),expectedMerged.end(),[](float v){ return std::isfinite(v); })) {
+            result.status = OwnedCommitStatus::InvalidDomain;
+            return result;
+        }
+        std::copy(actualNative.begin(), actualNative.end(), scratch.begin());
+        if (!ApplyOgDiff(scratch, owned.bytes, owned.modelVertices, owned.packedVertices,
+                         owned.runCount, owned.scale, weight)) {
+            result.status = OwnedCommitStatus::ArithmeticFailed;
+            return result;
+        }
+        bool floatMatch = true, packedMatch = true;
+        for (std::size_t i = 0; i < scratch.size(); ++i) {
+            const auto late = std::bit_cast<std::uint32_t>(scratch[i]);
+            const auto early = std::bit_cast<std::uint32_t>(expectedMerged[i]);
+            floatMatch &= late == early;
+            result.changedFloat += late != std::bit_cast<std::uint32_t>(actualNative[i]);
+            const auto packedLate = PackOgBasis(scratch[i]);
+            packedMatch &= packedLate == PackOgBasis(expectedMerged[i]);
+            result.changedPacked += packedLate != PackOgBasis(actualNative[i]);
+        }
+        result.status = !floatMatch ? OwnedCommitStatus::FloatMismatch :
+            !packedMatch ? OwnedCommitStatus::PackedMismatch : OwnedCommitStatus::Exact;
+        return result;
+    }
+
     bool ApplyOgDiff(std::span<float> xyz, std::span<const std::uint8_t> payload,
         std::uint32_t modelVertices, std::uint32_t packedVertices, std::uint32_t runs,
         float scale, float weight) noexcept

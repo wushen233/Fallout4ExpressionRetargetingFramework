@@ -39,6 +39,7 @@ SITE_NAMES = {
     23: "NumericFloat",
     24: "NumericPacked",
     25: "NumericSummary",
+    26: "OwnedCommit",
 }
 
 
@@ -440,7 +441,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -565,6 +566,62 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             "proxyShadowStatus": shadow_status, "numericSummaryConsistent": summary_consistent if summary_present else None,
             "nativeNumericExact": exact, "proxyExecuted": False, "ownershipQualified": False,
             "synchronizationQualified": False, "qualified": False})
+    owned_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site == 26 and row.scope in complete_scope_ids:
+            owned_children[row.parent_invocation].append(row)
+    numeric_by_batch = defaultdict(list)
+    for witness in numeric_witnesses:
+        numeric_by_batch[witness["batch"]].append(witness)
+    owned_status = {0: "NOT_ATTEMPTED", 1: "EXACT", 2: "INVALID_CONTEXT",
+                    3: "LOCK_MISMATCH", 4: "INVALID_DOMAIN", 5: "ARITHMETIC_FAILED",
+                    6: "FLOAT_MISMATCH", 7: "PACKED_MISMATCH", 8: "CONTEXT_CHANGED",
+                    9: "NATIVE_MISMATCH", 10: "PREPARED"}
+    owned_witnesses = []
+    for batch_id, samples in owned_children.items():
+        pair = events.get(batch_id, [])
+        plans = [r for r in lifetime_children[batch_id] if r.site == 15]
+        if (len(pair) != 2 or pair[0].site != 5 or batch_id not in witness_batches or
+                len(samples) != 1 or len(plans) != 1):
+            continue
+        batch, r, plan = pair[0], samples[0], plans[0]
+        summary_record = summary_by_batch.get(batch_id)
+        if (summary_record is None or r.scope != batch.scope or r.scope != plan.scope or
+                r.head_part != batch.head_part or r.head_part != plan.head_part or not r.head_part or
+                r.thread != batch.thread or r.dispatch_geometry != batch.dispatch_geometry or
+                r.dispatch_geometry != plan.dispatch_geometry or r.dispatch_geometry == "0" or
+                r.morph_data != batch.morph_data or r.morph_data != plan.morph_data or r.morph_data == "0" or
+                r.sequence >= plan.sequence or len(events[r.event_id]) != 2 or
+                not all(getattr(r, key) == getattr(events[r.event_id][1], key) for key in fields) or
+                r.count != summary_record["components"]):
+            continue
+        status = r.flag & 0x3F
+        ready_reported = bool(r.flag & 0x80)
+        owner = int(r.shape)
+        before, after = int(r.node) >> 32, int(r.node) & 0xFFFFFFFF
+        changed_float, changed_packed = int(r.auxiliary) & 0xFFFFFFFF, int(r.auxiliary) >> 32
+        if status not in owned_status or changed_float > r.count or changed_packed > changed_float:
+            continue
+        nums = numeric_by_batch[batch_id]
+        num = nums[0] if len(nums) == 1 else None
+        actual_pair = numeric_children[num["evaluator"]] if num else []
+        matching_numeric = bool(num and num["numericSummaryConsistent"] and num["nativeNumericExact"] and
+            num["proxyShadowStatus"] == "PREPARED" and num["components"] == r.count and
+            len(actual_pair) == 2 and actual_pair[0].geometry == r.geometry != "0" and
+            events[actual_pair[1].event_id][1].sequence < r.sequence and
+            num["hypotheticalMergedFloatHash"] == r.base and
+            num["hypotheticalMergedPackedHash"] == r.resource_argument)
+        exact = status == 1 and matching_numeric and owner == r.thread and before == after and before > 0
+        ready = exact and ready_reported and summary_record["candidateReported"]
+        owned_witnesses.append({
+            "epoch": batch.capture_epoch, "scope": batch.scope, "batch": batch_id,
+            "headPart": batch.head_part, "geometry": batch.dispatch_geometry, "morphData": batch.morph_data,
+            "status": owned_status[status], "commitRoute": ("FEATURE" if r.flag & 0x40 else "NORMAL") if status else "UNKNOWN",
+            "components": r.count, "changedFloatComponents": changed_float, "changedPackedComponents": changed_packed,
+            "lockOwner": owner, "thread": r.thread, "lockDepthBefore": before, "lockDepthAfter": after,
+            "ownedFloatHash": r.base if status == 1 else None, "ownedPackedHash": r.resource_argument if status == 1 else None,
+            "ownedExact": exact, "readyReported": ready_reported, "ownedReady": ready,
+            "proxyExecuted": False, "qualified": False, "ownershipQualified": False, "synchronizationQualified": False})
     reentrant_rows = sum(1 for row in ordered if row.nesting > 0)
     unknown_rows = sum(
         1 for row in ordered if "UNKNOWN" in (row.generation, row.buffer)
@@ -683,6 +740,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "lifetimeWitnesses": lifetime_witnesses,
         "numericWitnesses": numeric_witnesses,
         "numericSummaryWitnesses": list(summary_by_batch.values()),
+        "ownedCommitWitnesses": owned_witnesses,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

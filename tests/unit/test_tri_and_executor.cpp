@@ -119,6 +119,24 @@ bool TestTriResourceAndExecutor()
     auto malformed=payload; malformed[31]=2;
     if (ApplyOgDiff(oracle,malformed,9,5,2,0.5F,0.5F) || oracle!=once ||
         ApplyOgDiff(oracle,payload,9,4,2,0.5F,0.5F)) { return false; }
+    PackedDiff local{.modelVertices=9,.packedVertices=5,.runCount=2,.scale=0.5F,
+        .bytes=std::vector<std::uint8_t>(payload.begin(),payload.end())};
+    std::array<float,27> actualNative{}, ownedScratch{};
+    actualNative.fill(1.0F);
+    const auto owned = CompareOwnedCommit(actualNative,once,ownedScratch,local,0.5F);
+    auto mismatch = once;
+    mismatch[12] += 1.0F;
+    if (owned.status != OwnedCommitStatus::Exact || owned.changedFloat != 15 ||
+        owned.changedPacked != 15 || ownedScratch != once || actualNative[12] != 1.0F ||
+        CompareOwnedCommit(actualNative,once,ownedScratch,local,0.0F).status != OwnedCommitStatus::InvalidDomain ||
+        CompareOwnedCommit(actualNative,mismatch,ownedScratch,local,0.5F).status != OwnedCommitStatus::FloatMismatch) { return false; }
+    if (CompareOwnedCommit(actualNative,once,actualNative,local,0.5F).status != OwnedCommitStatus::InvalidDomain ||
+        CompareOwnedCommit(actualNative,actualNative,ownedScratch,local,0.5F).status != OwnedCommitStatus::InvalidDomain ||
+        actualNative[12] != 1.0F) { return false; }
+    mismatch[0] = std::numeric_limits<float>::quiet_NaN();
+    if (CompareOwnedCommit(actualNative,mismatch,ownedScratch,local,0.5F).status != OwnedCommitStatus::InvalidDomain) { return false; }
+    local.bytes.back()=2;
+    if (CompareOwnedCommit(actualNative,once,ownedScratch,local,0.5F).status != OwnedCommitStatus::ArithmeticFailed) { return false; }
     ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
         .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
     auto changedChain = chain;

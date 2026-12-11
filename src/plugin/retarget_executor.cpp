@@ -116,6 +116,10 @@ namespace ferf::retarget
         {
             std::uint8_t prepare = 0, floating = 0, packed = 0, proxyError = 0;
             ProxyShadowStatus proxyStatus = ProxyShadowStatus::NotAttempted;
+            OwnedCommitComparison owned;
+            std::uint32_t lockOwner = 0, lockDepthBefore = 0, lockDepthAfter = 0;
+            std::uint64_t ownedFloatHash = 0, ownedPackedHash = 0;
+            bool featureCommit = false;
             std::uintptr_t temporary = 0;
             std::uint32_t components = 0, commits = 0;
         };
@@ -188,6 +192,7 @@ namespace ferf::retarget
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
             std::atomic<std::uint64_t> numericAttempts{ 0 }, numericPassed{ 0 }, proxyShadowPrepared{ 0 }, proxyShadowFailed{ 0 };
+            std::atomic<std::uint64_t> ownedCommitAttempts{ 0 }, ownedCommitReady{ 0 };
             std::atomic<std::uint64_t> builtShadowPlans{ 0 };
             std::atomic<std::uint64_t> candidateShadowPlans{ 0 };
             std::atomic<std::uint64_t> mergedExecutions{ 0 };
@@ -221,6 +226,8 @@ namespace ferf::retarget
                 numericPassed.store(0);
                 proxyShadowPrepared.store(0);
                 proxyShadowFailed.store(0);
+                ownedCommitAttempts.store(0);
+                ownedCommitReady.store(0);
                 builtShadowPlans.store(0);
                 candidateShadowPlans.store(0);
                 mergedExecutions.store(0);
@@ -239,7 +246,7 @@ namespace ferf::retarget
         constexpr std::size_t kMaxTopologyTriangles = 16384;
         inline thread_local std::array<std::uint64_t, kMaxTopologyTriangles> t_expectedTriangles, t_actualTriangles;
         inline thread_local DispatchState t_dispatch;
-        inline thread_local std::array<float, kMaxTargetVertices * 3> t_nativeXYZ, t_mergedXYZ, t_actualXYZ;
+        inline thread_local std::array<float, kMaxTargetVertices * 3> t_nativeXYZ, t_mergedXYZ, t_actualXYZ, t_ownedXYZ;
         inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 60> t_numericPacked;
 
         template<class T>
@@ -1239,7 +1246,31 @@ namespace ferf::retarget
         }
     }
 
-    bool BeginNumericCommit(void* geometry, const void* xyz, diagnostics::TraceEvent& witness) noexcept
+    // Sample the native recursive lock without acquiring or releasing it.
+    // OG lock owner +178, recursion +17C, buffer +180.
+    bool ReadCommitLock(void* geometry, std::uint32_t& owner, std::uint32_t& depth) noexcept
+    {
+        const auto g = reinterpret_cast<std::uintptr_t>(geometry);
+        return g && ReadRaw(g + 0x178, owner) && ReadRaw(g + 0x17C, depth) &&
+            owner == GetCurrentThreadId() && depth > 0;
+    }
+
+    bool CurrentCommitDomain(void* geometry) noexcept
+    {
+        const auto g = reinterpret_cast<std::uintptr_t>(geometry);
+        std::uintptr_t buffer = 0;
+        std::uint16_t vertices = 0;
+        std::uint64_t desc = 0;
+        return g && geometry == t_dispatch.geometry && geometry == t_update.basisShape &&
+            ReadRaw(g + 0x180, buffer) && buffer == t_update.basisBase &&
+            ReadRaw(g + 0x164, vertices) && vertices * 3u == t_dispatch.numeric.components &&
+            ReadRaw(g + 0x150, desc) && ((desc >> 2) & 0x3C) == t_update.basisStride &&
+            t_update.basisStride >= 6 && t_update.basisStride <= 60 &&
+            t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load();
+    }
+
+    bool BeginNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature,
+                            diagnostics::TraceEvent& witness) noexcept
     {
         if (t_updateDepth != 1 || !t_dispatch.active || geometry != t_dispatch.geometry) { return false; }
         auto& n = t_dispatch.numeric;
@@ -1251,7 +1282,10 @@ namespace ferf::retarget
         witness.geometry = reinterpret_cast<std::uintptr_t>(xyz);
         witness.flag = n.prepare;
         ++n.commits;
-        if (n.commits != 1) { n.floating = witness.flag = 6; return true; }
+        if (n.commits != 1) {
+            if (n.owned.status != OwnedCommitStatus::NotAttempted) { n.owned.status = OwnedCommitStatus::InvalidContext; }
+            n.floating = witness.flag = 6; return true;
+        }
         n.floating = n.prepare;
         if (n.prepare != 10) { return true; }
         if (reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
@@ -1271,6 +1305,35 @@ namespace ferf::retarget
             witness.shape += std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i]);
         }
         n.floating = witness.flag = witness.shape == 0 ? 1 : 8;
+        // R7: compute from the actual native Float32 snapshot using immutable
+        // FERF-owned compacted TRI data. Do not read the borrowed proxy here.
+        if (n.proxyStatus == ProxyShadowStatus::Prepared) {
+            n.featureCommit = feature;
+            n.owned.status = OwnedCommitStatus::InvalidContext;
+            if (flag != 0 || !t_dispatch.topologyMatch || !g_runtime.packedProxy ||
+                t_dispatch.proxy.state != ProxyInputState::Positive || !t_dispatch.planBuilt) { return true; }
+            if (n.floating != 1) { n.owned.status = OwnedCommitStatus::NativeMismatch; return true; }
+            if (!ReadCommitLock(geometry, n.lockOwner, n.lockDepthBefore)) {
+                n.owned.status = OwnedCommitStatus::LockMismatch; return true;
+            }
+            if (!CurrentCommitDomain(geometry) || std::fegetround() != FE_TONEAREST) {
+                n.owned.status = OwnedCommitStatus::ContextChanged; return true;
+            }
+            auto owned = std::span(t_ownedXYZ).first(n.components);
+            n.owned = CompareOwnedCommit(actual, merged, owned, *g_runtime.packedProxy, t_dispatch.proxy.weight);
+            if (n.owned.status == OwnedCommitStatus::Exact) {
+                n.ownedFloatHash = NumericHash(owned);
+                std::uint64_t packedHash = 0xCBF29CE484222325ull;
+                for (float value : owned) {
+                    const auto bits = PackOgBasis(value);
+                    for (unsigned i = 0; i < 2; ++i) {
+                        packedHash = (packedHash ^ static_cast<std::uint8_t>(bits >> (8*i))) * 0x100000001B3ull;
+                    }
+                }
+                n.ownedPackedHash = packedHash;
+                n.owned.status = OwnedCommitStatus::Prepared;
+            }
+        }
         return true;
     }
 
@@ -1318,6 +1381,19 @@ namespace ferf::retarget
         witness.auxiliary = actual;
         if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = merged; }
         n.packed = witness.flag = witness.shape == 0 ? 1 : 9;
+        if (n.owned.status == OwnedCommitStatus::Prepared) {
+            std::uint32_t ownerAfter = 0;
+            if (!ReadCommitLock(geometry, ownerAfter, n.lockDepthAfter) || ownerAfter != n.lockOwner ||
+                n.lockDepthAfter != n.lockDepthBefore || !CurrentCommitDomain(geometry)) {
+                n.owned.status = OwnedCommitStatus::LockMismatch;
+            } else if (n.packed != 1) {
+                n.owned.status = OwnedCommitStatus::NativeMismatch;
+            } else if (n.ownedPackedHash != witness.resourceArgument) {
+                n.owned.status = OwnedCommitStatus::PackedMismatch;
+            } else {
+                n.owned.status = OwnedCommitStatus::Exact;
+            }
+        }
     }
 
     void BeginDispatch(
@@ -1474,7 +1550,7 @@ namespace ferf::retarget
     }
 
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 7>& lifetime) noexcept
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 8>& lifetime) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1535,7 +1611,10 @@ namespace ferf::retarget
         }
         // A zero-native hypothetical plan has no locked decode witness and is
         // not a lifecycle-consistent candidate in R5.
-        const auto& n = t_dispatch.numeric;
+        auto& n = t_dispatch.numeric;
+        // A missing/early-return post-commit observation cannot leave a
+        // prepared result looking like a completed comparison.
+        if (n.owned.status == OwnedCommitStatus::Prepared) { n.owned.status = OwnedCommitStatus::ContextChanged; }
         const bool numericExact = n.prepare == 10 && n.commits == 1 && t_dispatch.evaluatorEntries == 1 &&
             n.floating == 1 && n.packed == 1;
         const bool proxyPrepared = n.proxyStatus == ProxyShadowStatus::Prepared;
@@ -1550,6 +1629,9 @@ namespace ferf::retarget
             t_dispatch.proxyRecord && t_dispatch.topologyMatch && t_dispatch.bindingStable &&
             t_update.resetEntered && t_update.commitReturned && t_update.basisValid &&
             t_dispatch.proxy.state == ProxyInputState::Positive && !g_runtime.stickyWriteDisabled.load();
+        if (n.owned.status != OwnedCommitStatus::NotAttempted) { g_runtime.ownedCommitAttempts.fetch_add(1); }
+        const bool ownedReady = candidate && n.owned.status == OwnedCommitStatus::Exact;
+        if (ownedReady) { g_runtime.ownedCommitReady.fetch_add(1); }
         if (candidate) { g_runtime.candidateShadowPlans.fetch_add(1); }
         else if (t_dispatch.proxy.state == ProxyInputState::Positive) { g_runtime.rejectedPlans.fetch_add(1); }
         const auto& e = t_dispatch.topology;
@@ -1629,6 +1711,18 @@ namespace ferf::retarget
         numeric.dispatchGeometry = binding.dispatchGeometry;
         numeric.count = n.components;
         numeric.flag = static_cast<std::uint8_t>(n.proxyStatus) | (numericExact ? 0x80 : 0);
+        auto& owned = lifetime[7];
+        owned.site = diagnostics::Site::OwnedCommit;
+        owned.shape = n.lockOwner;
+        owned.geometry = n.temporary;
+        owned.morphData = binding.morphData;
+        owned.base = n.ownedFloatHash;
+        owned.resourceArgument = n.ownedPackedHash;
+        owned.auxiliary = (static_cast<std::uint64_t>(n.owned.changedPacked) << 32) | n.owned.changedFloat;
+        owned.node = (static_cast<std::uint64_t>(n.lockDepthBefore) << 32) | n.lockDepthAfter;
+        owned.dispatchGeometry = binding.dispatchGeometry;
+        owned.count = n.components;
+        owned.flag = static_cast<std::uint8_t>(n.owned.status) | (n.featureCommit ? 0x40 : 0) | (ownedReady ? 0x80 : 0);
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -1684,6 +1778,8 @@ namespace ferf::retarget
             .numericPassed = g_runtime.numericPassed.load(),
             .proxyShadowPrepared = g_runtime.proxyShadowPrepared.load(),
             .proxyShadowFailed = g_runtime.proxyShadowFailed.load(),
+            .ownedCommitAttempts = g_runtime.ownedCommitAttempts.load(),
+            .ownedCommitReady = g_runtime.ownedCommitReady.load(),
             .builtShadowPlans = g_runtime.builtShadowPlans.load(),
             .candidateShadowPlans = g_runtime.candidateShadowPlans.load(),
             .mergedExecutions = g_runtime.mergedExecutions.load(),

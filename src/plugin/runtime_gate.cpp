@@ -478,7 +478,11 @@ namespace ferf::runtime
             { 0x6822C8, 0x2A5, 0xEF101CF35EDB3D50ull },
             { 0x682A90, 0x4C0, 0xEE935A01F26A0B6Aull },
             { 0x6945C0, 0x9E, 0xAB37703439D19493ull },
-            { 0x2CEAEA0, 0x40, 0x2DDA9C89E5E79E2Dull }
+            { 0x2CEAEA0, 0x40, 0x2DDA9C89E5E79E2Dull },
+            { 0x244D0, 0x7B, 0x55EB33FE5675B20Dull },
+            { 0x1BC3540, 0xFC, 0x504F1EF31F34F5F5ull },
+            { 0x1BC3650, 0x1C3, 0xDBBD71CC8C073599ull },
+            { 0x1BB1620, 0x18, 0xE01523B8097DDF89ull }
         };
         for (const auto& region : regions) {
             const auto address = moduleBase + region.rva;

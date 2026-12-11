@@ -21,6 +21,8 @@ namespace ferf::diagnostics
         std::uint64_t numericPassed = 0;
         std::uint64_t proxyShadowPrepared = 0;
         std::uint64_t proxyShadowFailed = 0;
+        std::uint64_t ownedCommitAttempts = 0;
+        std::uint64_t ownedCommitReady = 0;
         std::uint64_t builtShadowPlans = 0;
         std::uint64_t candidateShadowPlans = 0;
         std::uint64_t mergedExecutions = 0;
@@ -51,6 +53,8 @@ namespace ferf::diagnostics
             << "    \"numericPassed\": " << s.numericPassed << ",\n"
             << "    \"proxyShadowPrepared\": " << s.proxyShadowPrepared << ",\n"
             << "    \"proxyShadowFailed\": " << s.proxyShadowFailed << ",\n"
+            << "    \"ownedCommitAttempts\": " << s.ownedCommitAttempts << ",\n"
+            << "    \"ownedCommitReady\": " << s.ownedCommitReady << ",\n"
             << "    \"builtShadowPlans\": " << s.builtShadowPlans << ",\n"
             << "    \"candidateShadowPlans\": " << s.candidateShadowPlans << ",\n"
             << "    \"mergedExecutions\": " << s.mergedExecutions << ",\n"
