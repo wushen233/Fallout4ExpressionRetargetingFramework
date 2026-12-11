@@ -38,6 +38,7 @@ SITE_NAMES = {
     22: "LifetimeBinding",
     23: "NumericFloat",
     24: "NumericPacked",
+    25: "NumericSummary",
 }
 
 
@@ -439,7 +440,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -475,6 +476,47 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                       3: "UNSUPPORTED_RECORD", 4: "UNREADABLE", 5: "CONTEXT_CHANGED",
                       6: "REPEATED", 7: "MALFORMED_OR_ARITHMETIC", 8: "FLOAT_MISMATCH",
                       9: "PACKED_MISMATCH", 10: "PREPARED"}
+    numeric_summary_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site == 25 and row.scope in complete_scope_ids:
+            numeric_summary_children[row.parent_invocation].append(row)
+    summary_by_batch = {}
+    proxy_statuses = {0: "NOT_ATTEMPTED", 1: "SKIPPED_OMITTED", 2: "SKIPPED_ZERO",
+                      3: "PREPARED", 4: "FAILED", 5: "POSITIVE_NO_PLAN"}
+    for batch_id, summaries in numeric_summary_children.items():
+        pair = events.get(batch_id, [])
+        plans = [r for r in lifetime_children[batch_id] if r.site == 15]
+        if len(pair) != 2 or pair[0].site != 5 or len(summaries) != 1 or len(plans) != 1:
+            continue
+        batch, r, plan = pair[0], summaries[0], plans[0]
+        if not (r.scope == batch.scope == plan.scope and r.head_part == batch.head_part == plan.head_part != 0 and
+                r.dispatch_geometry == batch.dispatch_geometry == plan.dispatch_geometry != "0" and
+                r.morph_data == batch.morph_data == plan.morph_data != "0" and
+                r.geometry == plan.geometry and r.node == plan.node and r.sequence < plan.sequence and
+                len(events[r.event_id]) == 2 and
+                all(getattr(r, name) == getattr(events[r.event_id][1], name) for name in fields) and
+                int(r.shape) == int(plan.auxiliary) >> 32):
+            continue
+        proxy_status, source = r.flag & 0x7F, int(r.shape)
+        prepare, floating, packed = int(r.base), int(r.resource_argument) >> 8, int(r.resource_argument) & 0xFF
+        commits, proxy_error = int(r.auxiliary) >> 32, int(r.auxiliary) & 0xFFFFFFFF
+        reported_exact = bool(r.flag & 0x80)
+        if (proxy_status not in proxy_statuses or source not in (0, 1, 2) or
+            (proxy_status == 1 and source != 0) or (proxy_status == 2 and source != 1) or
+            (proxy_status in (3, 4, 5) and source != 2) or
+            (proxy_status == 4) != bool(proxy_error) or
+            (reported_exact and not (prepare == 10 and floating == packed == 1 and commits == 1 and r.count > 0)) or
+            (plan.flag & 32 and not (reported_exact and proxy_status == 3))):
+            continue
+        summary_by_batch[batch_id] = {
+            "epoch": batch.capture_epoch, "scope": batch.scope, "headPart": batch.head_part,
+            "batch": batch_id, "geometry": batch.dispatch_geometry, "sourceState": source,
+            "nativeAttempted": prepare != 0, "nativePrepareStatus": numeric_status.get(prepare, "UNKNOWN"),
+            "floatStatus": numeric_status.get(floating, "UNKNOWN"), "packedStatus": numeric_status.get(packed, "UNKNOWN"),
+            "nativeExactReported": reported_exact, "commits": commits, "components": r.count,
+            "proxyShadowStatus": proxy_statuses[proxy_status],
+            "proxyError": numeric_status.get(proxy_error, "UNKNOWN") if proxy_error else None,
+            "candidateReported": bool(plan.flag & 32), "proxyExecuted": False, "qualified": False}
     for evaluator_id, samples in numeric_children.items():
         pair = events.get(evaluator_id, [])
         if len(pair) != 2 or pair[0].site != 10 or pair[0].node not in ("1", "2"):
@@ -501,14 +543,26 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         exact = (len(decode) == 1 and events[decode[0].event_id][1].sequence < a.sequence and
                  a.count == decode[0].count * 3 and a.count > 0 and a.flag == b.flag == 1 and
                  a.shape == b.shape == "0" and a.base == a.auxiliary and b.base == b.auxiliary)
+        summary_record = summary_by_batch.get(batch.event_id)
+        summary_present = batch.event_id in numeric_summary_children
+        shadow_status = summary_record["proxyShadowStatus"] if summary_record else "UNKNOWN"
+        summary_consistent = (summary_record is not None and
+            summary_record["nativeExactReported"] == exact and summary_record["commits"] == 1 and
+            summary_record["components"] == a.count and
+            summary_record["floatStatus"] == numeric_status.get(a.flag, "UNKNOWN") and
+            summary_record["packedStatus"] == numeric_status.get(b.flag, "UNKNOWN") and
+            (shadow_status == "PREPARED" or a.resource_argument == b.resource_argument == "0"))
         numeric_witnesses.append({
             "epoch": batch.capture_epoch, "scope": batch.scope, "headPart": batch.head_part,
             "batch": batch.event_id, "evaluator": evaluator_id, "geometry": batch.dispatch_geometry,
             "morphData": batch.morph_data, "components": a.count, "backend": evaluator.node,
             "floatStatus": numeric_status.get(a.flag, "UNKNOWN"), "packedStatus": numeric_status.get(b.flag, "UNKNOWN"),
             "floatMismatchCount": int(a.shape), "packedMismatchCount": int(b.shape),
-            "nativeFloatExpectedHash": a.base, "nativeFloatActualHash": a.auxiliary, "hypotheticalMergedFloatHash": a.resource_argument,
-            "nativePackedExpectedHash": b.base, "nativePackedActualHash": b.auxiliary, "hypotheticalMergedPackedHash": b.resource_argument,
+            "nativeFloatExpectedHash": a.base, "nativeFloatActualHash": a.auxiliary,
+            "hypotheticalMergedFloatHash": a.resource_argument if not summary_present or shadow_status == "PREPARED" else None,
+            "nativePackedExpectedHash": b.base, "nativePackedActualHash": b.auxiliary,
+            "hypotheticalMergedPackedHash": b.resource_argument if not summary_present or shadow_status == "PREPARED" else None,
+            "proxyShadowStatus": shadow_status, "numericSummaryConsistent": summary_consistent if summary_present else None,
             "nativeNumericExact": exact, "proxyExecuted": False, "ownershipQualified": False,
             "synchronizationQualified": False, "qualified": False})
     reentrant_rows = sum(1 for row in ordered if row.nesting > 0)
@@ -628,6 +682,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         ],
         "lifetimeWitnesses": lifetime_witnesses,
         "numericWitnesses": numeric_witnesses,
+        "numericSummaryWitnesses": list(summary_by_batch.values()),
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

@@ -1,10 +1,34 @@
 #pragma once
+#include "ferf/retarget_state.h"
 #include <bit>
 #include <cstdint>
 #include <span>
 
 namespace ferf
 {
+    enum class ProxyShadowStatus : std::uint8_t
+    {
+        NotAttempted, SkippedOmitted, SkippedZero, Prepared, Failed, PositiveNoPlan
+    };
+
+    // Native admission never depends on source presence or plan inclusion.
+    [[nodiscard]] constexpr bool NativeOracleAdmitted(bool prefix, bool auxiliary,
+        bool basis, bool locked, unsigned entries) noexcept
+    {
+        return prefix && auxiliary && basis && locked && entries == 1;
+    }
+
+    // Prepared here means eligible to calculate, not that arithmetic passed.
+    [[nodiscard]] constexpr ProxyShadowStatus SelectProxyShadow(ProxyInputState input, bool plan) noexcept
+    {
+        switch (input) {
+        case ProxyInputState::Omitted: return ProxyShadowStatus::SkippedOmitted;
+        case ProxyInputState::ExplicitZero: return ProxyShadowStatus::SkippedZero;
+        case ProxyInputState::Positive: return plan ? ProxyShadowStatus::Prepared : ProxyShadowStatus::PositiveNoPlan;
+        }
+        return ProxyShadowStatus::NotAttempted;
+    }
+
     // OG 6945C0 treats exponent 31 as finite, not IEEE half Inf/NaN.
     [[nodiscard]] constexpr float DecodeOgBasis(std::uint16_t h) noexcept
     {

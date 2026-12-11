@@ -270,7 +270,7 @@ namespace ferf::diagnostics
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
-                std::array<TraceEvent, 6> lifetime{};
+                std::array<TraceEvent, 7> lifetime{};
                 if (retarget::EndDispatch(witness, topology, comparison, lifetime)) {
                     g_capture.Observe(topology, [] {});
                     g_capture.Observe(comparison, [] {});

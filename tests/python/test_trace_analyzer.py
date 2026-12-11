@@ -61,9 +61,15 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["topologyWitnesses"]) == 2
     assert len(result["lifetimeWitnesses"]) == 2
     assert len(result["numericWitnesses"]) == 2
+    assert len(result["numericSummaryWitnesses"]) == 2
+    assert [w["proxyShadowStatus"] for w in result["numericWitnesses"]] == ["SKIPPED_OMITTED", "PREPARED"]
+    assert all(w["numericSummaryConsistent"] for w in result["numericWitnesses"])
+    assert result["numericWitnesses"][0]["hypotheticalMergedFloatHash"] is None
+    assert result["numericWitnesses"][0]["hypotheticalMergedPackedHash"] is None
     assert all(w["nativeNumericExact"] and not w["proxyExecuted"] and not w["qualified"]
                for w in result["numericWitnesses"])
-    assert all(w["exportedChainConsistent"] and w["runtimeChainConsistent"] and w["candidate"]
+    assert [w["candidate"] for w in result["lifetimeWitnesses"]] == [False, True]
+    assert all(w["exportedChainConsistent"] and w["runtimeChainConsistent"]
                and not w["ownershipQualified"] and w["actualHDPT"] == "UNKNOWN"
                for w in result["lifetimeWitnesses"])
     assert all(w["orderedMatch"] and w["indexWidth"] == 2 and not w["identityQualified"]
@@ -203,3 +209,23 @@ def test_numeric_wrong_domain_rejected(traces):
     meta, original = traces["events"]
     rows = [replace(r, dispatch_geometry="999") if r.site == 24 else r for r in original]
     assert analyze(rows, meta)["numericWitnesses"] == []
+
+
+def test_numeric_explicit_zero_is_not_omission(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, shape="1", flag=130) if r.site == 25 and r.shape == "0"
+            else replace(r, auxiliary=str(1 << 32)) if r.site == 15 and r.auxiliary == "0"
+            else r for r in original]
+    result = analyze(rows, meta)
+    first = result["numericWitnesses"][0]
+    assert first["nativeNumericExact"] and first["numericSummaryConsistent"]
+    assert first["proxyShadowStatus"] == "SKIPPED_ZERO"
+    assert first["hypotheticalMergedFloatHash"] is None
+
+
+def test_numeric_summary_wrong_domain_not_accepted(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, dispatch_geometry="999") if r.site == 25 else r for r in original]
+    result = analyze(rows, meta)
+    assert result["numericSummaryWitnesses"] == []
+    assert all(w["numericSummaryConsistent"] is False for w in result["numericWitnesses"])

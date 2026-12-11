@@ -114,7 +114,8 @@ namespace ferf::retarget
 
         struct NumericState
         {
-            std::uint8_t prepare = 0, floating = 0, packed = 0;
+            std::uint8_t prepare = 0, floating = 0, packed = 0, proxyError = 0;
+            ProxyShadowStatus proxyStatus = ProxyShadowStatus::NotAttempted;
             std::uintptr_t temporary = 0;
             std::uint32_t components = 0, commits = 0;
         };
@@ -186,7 +187,7 @@ namespace ferf::retarget
             bool resourceLayoutVerified = false;
             std::atomic<std::uint32_t> ownerThread{ 0 };
             std::atomic_bool stickyWriteDisabled{ false };
-            std::atomic<std::uint64_t> numericAttempts{ 0 }, numericPassed{ 0 };
+            std::atomic<std::uint64_t> numericAttempts{ 0 }, numericPassed{ 0 }, proxyShadowPrepared{ 0 }, proxyShadowFailed{ 0 };
             std::atomic<std::uint64_t> builtShadowPlans{ 0 };
             std::atomic<std::uint64_t> candidateShadowPlans{ 0 };
             std::atomic<std::uint64_t> mergedExecutions{ 0 };
@@ -218,6 +219,8 @@ namespace ferf::retarget
                 stickyWriteDisabled.store(false);
                 numericAttempts.store(0);
                 numericPassed.store(0);
+                proxyShadowPrepared.store(0);
+                proxyShadowFailed.store(0);
                 builtShadowPlans.store(0);
                 candidateShadowPlans.store(0);
                 mergedExecutions.store(0);
@@ -1166,8 +1169,9 @@ namespace ferf::retarget
 
     void OnDecoded(void* destination, std::uint32_t count) noexcept
     {
-        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.planBuilt ||
-            t_dispatch.decodeBasis != 1 || !t_dispatch.lockedSample) { return; }
+        if (t_updateDepth != 1 || !t_dispatch.active || !NativeOracleAdmitted(
+            t_dispatch.prefixMatch, t_dispatch.actualAuxEligible, t_dispatch.decodeBasis == 1,
+            t_dispatch.lockedSample, t_dispatch.evaluatorEntries)) { return; }
         auto& n = t_dispatch.numeric;
         if (n.prepare) { n.prepare = 6; return; }
         n.prepare = 5;
@@ -1221,9 +1225,18 @@ namespace ferf::retarget
             n.prepare = apply(t_dispatch.resolved.records[i], t_dispatch.resolved.weights[i], native);
             if (n.prepare != 10) { return; }
         }
+        // Native result is complete even when the source channel was omitted or
+        // explicitly zero. Never manufacture a proxy record/weight for diagnosis.
+        n.prepare = 10;
+        n.proxyStatus = SelectProxyShadow(t_dispatch.proxy.state, t_dispatch.planBuilt);
+        if (n.proxyStatus != ProxyShadowStatus::Prepared) { return; }
         auto merged = std::span(t_mergedXYZ).first(n.components);
         std::copy(native.begin(), native.end(), merged.begin());
-        n.prepare = apply(t_dispatch.proxyRecord, t_dispatch.proxy.weight, merged);
+        const auto status = apply(t_dispatch.proxyRecord, t_dispatch.proxy.weight, merged);
+        if (status != 10) {
+            n.proxyStatus = ProxyShadowStatus::Failed;
+            n.proxyError = status;
+        }
     }
 
     bool BeginNumericCommit(void* geometry, const void* xyz, diagnostics::TraceEvent& witness) noexcept
@@ -1253,7 +1266,7 @@ namespace ferf::retarget
         }
         witness.base = NumericHash(native);
         witness.auxiliary = NumericHash(actual);
-        witness.resourceArgument = NumericHash(merged);
+        if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = NumericHash(merged); }
         for (std::size_t i = 0; i < native.size(); ++i) {
             witness.shape += std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i]);
         }
@@ -1295,15 +1308,15 @@ namespace ferf::retarget
             std::uint16_t observed = 0;
             std::memcpy(&observed, t_numericPacked.data() + (i/3)*stride + (i%3)*2, 2);
             const auto want = PackOgBasis(t_nativeXYZ[i]);
-            const auto hypothetical = PackOgBasis(t_mergedXYZ[i]);
+            // Never read stale or partially accumulated merged scratch.
             expected = hash(expected, want);
             actual = hash(actual, observed);
-            merged = hash(merged, hypothetical);
+            if (n.proxyStatus == ProxyShadowStatus::Prepared) { merged = hash(merged, PackOgBasis(t_mergedXYZ[i])); }
             witness.shape += observed != want;
         }
         witness.base = expected;
         witness.auxiliary = actual;
-        witness.resourceArgument = merged;
+        if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = merged; }
         n.packed = witness.flag = witness.shape == 0 ? 1 : 9;
     }
 
@@ -1438,6 +1451,8 @@ namespace ferf::retarget
         }
 
         t_dispatch.actualAuxEligible = true;
+        // Native prefix is now independently eligible. A proxy plan is positive-only.
+        if (t_dispatch.proxy.state != ProxyInputState::Positive) { return false; }
         RetargetPlan plan;
         if (BuildAdditivePlan(
                 std::span(records).first(a_count),
@@ -1459,7 +1474,7 @@ namespace ferf::retarget
     }
 
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 6>& lifetime) noexcept
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 7>& lifetime) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1520,10 +1535,15 @@ namespace ferf::retarget
         }
         // A zero-native hypothetical plan has no locked decode witness and is
         // not a lifecycle-consistent candidate in R5.
-        const bool numericExact = t_dispatch.numeric.commits == 1 && t_dispatch.numeric.floating == 1 && t_dispatch.numeric.packed == 1;
-        if (t_dispatch.planBuilt) { g_runtime.numericAttempts.fetch_add(1); }
+        const auto& n = t_dispatch.numeric;
+        const bool numericExact = n.prepare == 10 && n.commits == 1 && t_dispatch.evaluatorEntries == 1 &&
+            n.floating == 1 && n.packed == 1;
+        const bool proxyPrepared = n.proxyStatus == ProxyShadowStatus::Prepared;
+        if (n.prepare != 0) { g_runtime.numericAttempts.fetch_add(1); }
         if (numericExact) { g_runtime.numericPassed.fetch_add(1); }
-        const bool candidate = numericExact && epochCurrent && epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
+        if (proxyPrepared) { g_runtime.proxyShadowPrepared.fetch_add(1); }
+        if (n.proxyStatus == ProxyShadowStatus::Failed) { g_runtime.proxyShadowFailed.fetch_add(1); }
+        const bool candidate = numericExact && proxyPrepared && epochCurrent && epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
             chainConsistent && anchorConsistent &&
             t_dispatch.planBuilt && (zero || (t_dispatch.evaluatorEntries == 1 &&
             t_dispatch.prefixMatch && t_dispatch.actualAuxEligible && t_dispatch.decodeBasis == 1)) && backendMatch &&
@@ -1597,6 +1617,18 @@ namespace ferf::retarget
             (candidate ? 128 : 0);
         declaration.dispatchGeometry = binding.dispatchGeometry = reinterpret_cast<std::uintptr_t>(t_dispatch.geometry);
         declaration.morphData = binding.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
+        auto& numeric = lifetime[6];
+        numeric.site = diagnostics::Site::NumericSummary;
+        numeric.shape = static_cast<std::uintptr_t>(t_dispatch.proxy.state);
+        numeric.geometry = t_dispatch.proxyRecord;
+        numeric.morphData = binding.morphData;
+        numeric.base = n.prepare;
+        numeric.resourceArgument = (static_cast<std::uint64_t>(n.floating) << 8) | n.packed;
+        numeric.auxiliary = (static_cast<std::uint64_t>(n.commits) << 32) | n.proxyError;
+        numeric.node = binding.node;
+        numeric.dispatchGeometry = binding.dispatchGeometry;
+        numeric.count = n.components;
+        numeric.flag = static_cast<std::uint8_t>(n.proxyStatus) | (numericExact ? 0x80 : 0);
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -1650,6 +1682,8 @@ namespace ferf::retarget
             .loadBlocked = g_runtime.loadBlocked.load(),
             .numericAttempts = g_runtime.numericAttempts.load(),
             .numericPassed = g_runtime.numericPassed.load(),
+            .proxyShadowPrepared = g_runtime.proxyShadowPrepared.load(),
+            .proxyShadowFailed = g_runtime.proxyShadowFailed.load(),
             .builtShadowPlans = g_runtime.builtShadowPlans.load(),
             .candidateShadowPlans = g_runtime.candidateShadowPlans.load(),
             .mergedExecutions = g_runtime.mergedExecutions.load(),

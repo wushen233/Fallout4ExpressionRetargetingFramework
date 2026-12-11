@@ -163,10 +163,10 @@ bool ExportTraceFixtures(const char* path)
                             .shape = 42, .geometry = 7, .morphData = 123, .base = 1000,
                             .resourceArgument = 12, .dispatchGeometry = 42, .count = 4, .flag = 1}, [] {});
                         capture.Observe({.thread = 7, .site = Site::NumericFloat,
-                            .geometry = 701, .morphData = 123, .base = 1001, .resourceArgument = 1002,
+                            .geometry = 701, .morphData = 123, .base = 1001, .resourceArgument = part == 0 ? 0u : 1002u,
                             .auxiliary = 1001, .node = 12, .dispatchGeometry = 42, .count = 12, .flag = 1}, [] {});
                         capture.Observe({.thread = 7, .site = Site::NumericPacked,
-                            .geometry = 702, .morphData = 123, .base = 2001, .resourceArgument = 2002,
+                            .geometry = 702, .morphData = 123, .base = 2001, .resourceArgument = part == 0 ? 0u : 2002u,
                             .auxiliary = 2001, .node = 12, .dispatchGeometry = 42, .count = 12, .flag = 1}, [] {});
                     });
                     capture.Observe({.thread = 7, .site = Site::TopologyBuffer,
@@ -188,9 +188,16 @@ bool ExportTraceFixtures(const char* path)
                     capture.Observe({.thread = 7, .site = Site::LifetimeBinding,
                         .shape = 300, .geometry = 123, .morphData = 123, .base = 1,
                         .resourceArgument = 1, .auxiliary = 400, .node = 12,
-                        .dispatchGeometry = 42, .count = 3, .flag = 255}, [] {});
+                        .dispatchGeometry = 42, .count = 3, .flag = static_cast<std::uint8_t>(part == 0 ? 127 : 255)}, [] {});
+                    capture.Observe({.thread = 7, .site = Site::NumericSummary,
+                        .shape = part == 0 ? 0u : 2u, .geometry = 123, .morphData = 123, .base = 10,
+                        .resourceArgument = 0x101, .auxiliary = std::uint64_t{1} << 32, .node = 12,
+                        .dispatchGeometry = 42, .count = 12, .flag = static_cast<std::uint8_t>(part == 0 ? 129 : 131)}, [] {});
                     capture.Observe({.thread = 7, .site = Site::RetargetPlan,
-                        .geometry = 123, .morphData = 123, .node = 12, .dispatchGeometry = 42, .count = 2, .flag = 239}, [] {});
+                        .geometry = 123, .morphData = 123,
+                        .auxiliary = part == 0 ? 0ull : (std::uint64_t{2} << 32) | 0x3E800000,
+                        .node = 12, .dispatchGeometry = 42, .count = 2,
+                        .flag = static_cast<std::uint8_t>(part == 0 ? 207 : 239)}, [] {});
                 }, snapshot);
             });
         }

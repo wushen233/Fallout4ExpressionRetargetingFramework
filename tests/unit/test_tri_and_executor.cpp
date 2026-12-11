@@ -89,6 +89,14 @@ bool TestTriResourceAndExecutor()
         CompactPrimaryDiff(std::span(raw).first(raw.size() - 1), 9, 0.01F)) {
         return false;
     }
+    if (!NativeOracleAdmitted(true,true,true,true,1) ||
+        NativeOracleAdmitted(false,true,true,true,1) || NativeOracleAdmitted(true,false,true,true,1) ||
+        NativeOracleAdmitted(true,true,false,true,1) || NativeOracleAdmitted(true,true,true,false,1) ||
+        NativeOracleAdmitted(true,true,true,true,0) || NativeOracleAdmitted(true,true,true,true,2) ||
+        SelectProxyShadow(ProxyInputState::Omitted,false) != ProxyShadowStatus::SkippedOmitted ||
+        SelectProxyShadow(ProxyInputState::ExplicitZero,false) != ProxyShadowStatus::SkippedZero ||
+        SelectProxyShadow(ProxyInputState::Positive,false) != ProxyShadowStatus::PositiveNoPlan ||
+        SelectProxyShadow(ProxyInputState::Positive,true) != ProxyShadowStatus::Prepared) { return false; }
     if (DecodeOgBasis(0x3C00) != 1.0F || DecodeOgBasis(0xBC00) != -1.0F ||
         DecodeOgBasis(0x0001) != 0x1p-24F || DecodeOgBasis(0x7C00) != 65536.0F ||
         DecodeOgBasis(0x7FFF) != 131008.0F || std::bit_cast<std::uint32_t>(DecodeOgBasis(0x8000)) != 0x80000000u) {
