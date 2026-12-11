@@ -138,6 +138,15 @@ bool TestTriResourceAndExecutor()
     if (CompareOwnedCommit(actualNative,mismatch,ownedScratch,local,0.5F).status != OwnedCommitStatus::InvalidDomain) { return false; }
     local.bytes.back()=2;
     if (CompareOwnedCommit(actualNative,once,ownedScratch,local,0.5F).status != OwnedCommitStatus::ArithmeticFailed) { return false; }
+    if (ControlledWeight(0.0F) != 0.0F || ControlledWeight(-1.0F) != 0.0F ||
+        ControlledWeight(1.01F) != 0.0F ||
+        ControlledWeight(std::numeric_limits<float>::quiet_NaN()) != 0.0F ||
+        ControlledWeight(1.0F) != kControlledGain) { return false; }
+    for (float raw : {0.06F, 0.17F, 0.5F, 1.0F}) {
+        const auto scaled = ControlledWeight(raw);
+        if (!(scaled > 0.0F && scaled <= kControlledGain) ||
+            std::abs(scaled - raw * 0.05F) > 1e-8F) { return false; }
+    }
     ControlledCommitSession single;
     if (single.Select(false) || !single.Select(true) || single.Select(true) ||
         !single.Finish(true) || single.Select(true) || !single.Recover(true) || single.Select(true) ||

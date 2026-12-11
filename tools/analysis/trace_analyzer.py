@@ -41,6 +41,7 @@ SITE_NAMES = {
     25: "NumericSummary",
     26: "OwnedCommit",
     27: "ControlledCommit",
+    28: "ControlledAdmission",
 }
 
 
@@ -73,6 +74,20 @@ class Row:
     head_part: int
     snapshot_status: int = 0
     scope_size: int = 0
+
+
+def controlled_weight_evidence(raw_bits: int, effective_bits: int, gain_bits: int, scaled: bool) -> bool:
+    if any(not 0 <= v <= 0xFFFFFFFF for v in (raw_bits, effective_bits, gain_bits)):
+        return False
+    raw, effective, gain = (struct.unpack("<f", struct.pack("<I", v))[0]
+                            for v in (raw_bits, effective_bits, gain_bits))
+    if not all(math.isfinite(v) for v in (raw, effective, gain)) or not 0 <= raw <= 1:
+        return False
+    expected_gain_bits = 0x3D4CCCCD if scaled else 0x3F800000
+    if gain_bits != expected_gain_bits:
+        return False
+    expected = struct.unpack("<I", struct.pack("<f", raw * gain))[0]
+    return expected == effective_bits and 0 <= effective <= gain
 
 
 def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
@@ -442,7 +457,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -630,6 +645,16 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     control_status = {0: "NONE", 1: "INELIGIBLE", 2: "WARMUP", 3: "BUDGET_USED",
                       4: "SELECTED", 5: "APPLIED_EXACT", 6: "FAILED",
                       7: "RECOVERY_EXACT", 8: "RECOVERY_FAILED"}
+    admission_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site == 28 and row.scope in complete_scope_ids:
+            admission_children[row.parent_invocation].append(row)
+    gate_names = ['NONE','DISABLED','STICKY_DISABLED','ALREADY_SUBSTITUTED','TARGET','DECLARATION',
+                  'RESET','NATIVE_PREFIX','PLAN','NUMERIC','ROUTE','NO_PACKED_CHANGE','TOPOLOGY',
+                  'WEIGHT','DOMAIN','BACKEND','CHAIN','ANCHOR','LOCK','CURRENT_CHAIN','CURRENT_ANCHOR',
+                  'CURRENT_TOPOLOGY','BINDING_BUSY','BUDGET_USED','PRIOR_BINDING','FINAL_CHECK',
+                  'SESSION_REJECTED','ADMITTED']
+    admission_witnesses = []
     controlled_witnesses = []
     for batch_id, samples in control_children.items():
         pair = events.get(batch_id, [])
@@ -668,8 +693,49 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             int(o.shape) == r.thread and int(o.node) >> 32 == (int(o.node) & 0xFFFFFFFF) == 1 and
             (int(o.auxiliary) >> 32) > 0 and o.resource_argument == r.base)
         weight = struct.unpack("<f", struct.pack("<I", int(r.auxiliary)))[0]
+        # Legacy R8 captures have no site28; preserve their analysis.
+        admission_present = bool(admission_children)
+        admission_ok = False
+        admitted = False
+        raw_bits = None
+        effective_bits = int(r.auxiliary)
+        gate = "LEGACY_UNKNOWN"
+        aa = admission_children.get(batch_id, [])
+        if len(aa) == 1:
+            a = aa[0]
+            gate_id = int(a.shape)
+            raw_bits = int(a.base)
+            scaled = a.flag == 1
+            if (len(events[a.event_id]) == 2 and
+                    all(getattr(a, key) == getattr(events[a.event_id][1], key) for key in fields) and
+                    a.scope == r.scope and a.thread == r.thread and a.head_part == r.head_part and
+                    a.geometry == r.geometry and a.morph_data == r.morph_data and
+                    a.dispatch_geometry == r.dispatch_geometry and a.node == r.node and a.count == r.count and
+                    r.sequence < a.sequence < plan.sequence and a.flag in (0, 1) and
+                    0 <= gate_id < len(gate_names) and int(a.resource_argument) == effective_bits and
+                    controlled_weight_evidence(raw_bits, effective_bits, int(a.auxiliary), scaled)):
+                gate = gate_names[gate_id]
+                admission_ok = True
+                if scaled:
+                    try:
+                        indices = [int(v) for v in batch.indices.split("|")] if batch.indices else []
+                        weights = [float(v) for v in batch.weights.split("|")] if batch.weights else []
+                        positions = [i for i, v in enumerate(indices) if v == 41]
+                        observed = (struct.unpack("<I", struct.pack("<f", weights[positions[0]]))[0]
+                                    if len(positions) == 1 else 0)
+                        admission_ok = (batch.native_snapshot and len(indices) == len(weights) and
+                                        len(positions) <= 1 and observed == raw_bits)
+                    except (ValueError, OverflowError, IndexError, struct.error):
+                        admission_ok = False
+                admitted = admission_ok and scaled and gate == "ADMITTED"
+                admission_witnesses.append({
+                    "batch": batch_id, "epoch": batch.capture_epoch, "gate": gate, "scaled": scaled,
+                    "rawWeightBits": raw_bits, "effectiveWeightBits": effective_bits,
+                    "gainBits": int(a.auxiliary), "weightEvidenceConsistent": admission_ok,
+                    "admittedReported": gate == "ADMITTED"})
         applied_exact = bool(status == 5 and substituted and associated and lock_ok and
-            0.0 < weight <= 0.05 and summary_record["sourceState"] == 2 and
+            0.0 < weight <= struct.unpack("<f", struct.pack("<I", 0x3D4CCCCD))[0] and
+            (not admission_present or admitted) and summary_record["sourceState"] == 2 and
             num["floatStatus"] == "EXACT" and num["floatMismatchCount"] == 0 and
             num["nativeFloatExpectedHash"] == num["nativeFloatActualHash"] and
             num["packedStatus"] == "SUBSTITUTED_EXACT" and summary_record["proxyShadowStatus"] == "PREPARED" and
@@ -683,6 +749,8 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             "headPart": batch.head_part, "geometry": batch.dispatch_geometry, "morphData": batch.morph_data,
             "status": control_status[status], "substitutedReported": substituted,
             "components": r.count, "weightBits": int(r.auxiliary),
+            "rawWeightBits": raw_bits, "admissionGate": gate,
+            "admissionEvidenceConsistent": admission_ok if admission_present else None,
             "expectedPackedHash": r.base if substituted else None,
             "actualPackedHash": r.resource_argument if substituted else None,
             "appliedMismatchCount": int(r.shape), "appliedExact": applied_exact,
@@ -807,6 +875,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "numericSummaryWitnesses": list(summary_by_batch.values()),
         "ownedCommitWitnesses": owned_witnesses,
         "controlledCommitWitnesses": controlled_witnesses,
+        "controlledAdmissionWitnesses": admission_witnesses,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

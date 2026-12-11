@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from analysis.trace_analyzer import analyze, load_rows  # noqa: E402
+from analysis.trace_analyzer import analyze, load_rows, controlled_weight_evidence  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -64,6 +64,8 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["numericSummaryWitnesses"]) == 2
     assert len(result["ownedCommitWitnesses"]) == 2
     assert len(result["controlledCommitWitnesses"]) == 2
+    assert len(result["controlledAdmissionWitnesses"]) == 2
+    assert all(w["weightEvidenceConsistent"] and not w["scaled"] for w in result["controlledAdmissionWitnesses"])
     assert all(not w["substitutedReported"] for w in result["controlledCommitWitnesses"])
     assert [w["ownedReady"] for w in result["ownedCommitWitnesses"]] == [False, True]
     assert result["ownedCommitWitnesses"][1]["changedPackedComponents"] == 4
@@ -259,6 +261,8 @@ def test_controlled_application_distinguished_from_native_exact(traces):
     batch = next(r.parent_invocation for r in original if r.site == 26 and r.flag & 128)
     evaluator = next(r.event_id for r in original if r.site == 10 and r.parent_invocation == batch)
     def edit(r):
+        if r.event_id == batch and r.enter:
+            return replace(r, indices="41", weights="0.5")
         if r.parent_invocation == evaluator and r.site == 24:
             return replace(r, flag=11, shape="4", auxiliary="2002")
         if r.parent_invocation != batch:
@@ -270,13 +274,19 @@ def test_controlled_application_distinguished_from_native_exact(traces):
         if r.site == 22:
             return replace(r, flag=127)
         if r.site == 15:
-            return replace(r, flag=207, auxiliary=str((2 << 32) | 0x3CF5C28F))
+            return replace(r, flag=207, auxiliary=str((2 << 32) | 0x3CCCCCCD))
         if r.site == 27:
-            return replace(r, flag=133, base="2002", resource_argument="2002", auxiliary=str(0x3CF5C28F))
+            return replace(r, flag=133, base="2002", resource_argument="2002", auxiliary=str(0x3CCCCCCD))
+        if r.site == 28:
+            return replace(r, shape="27", flag=1, base=str(0x3F000000), resource_argument=str(0x3CCCCCCD), auxiliary=str(0x3D4CCCCD))
         return r
     rows = [edit(r) for r in original]
     result = analyze(rows, meta)
     assert result["controlledCommitWitnesses"][1]["appliedExact"]
+    assert result["controlledCommitWitnesses"][1]["admissionGate"] == "ADMITTED"
+    assert result["controlledCommitWitnesses"][1]["admissionEvidenceConsistent"]
+    bad_weight = [replace(r, base=str(0x3F800000)) if r.site == 28 and r.flag == 1 else r for r in rows]
+    assert not any(w["appliedExact"] for w in analyze(bad_weight, meta)["controlledCommitWitnesses"])
     assert not result["numericWitnesses"][1]["nativeNumericExact"]
     assert result["numericWitnesses"][1]["proxyExecuted"]
     bad = [replace(r, resource_argument="999") if r.site == 27 and r.flag & 128 else r for r in rows]
@@ -289,3 +299,20 @@ def test_controlled_recovery_requires_native_exact(traces):
     assert analyze(rows, meta)["controlledCommitWitnesses"][0]["recoveryExact"]
     rows = [replace(r, flag=9) if r.site == 24 else r for r in rows]
     assert not any(w["recoveryExact"] for w in analyze(rows, meta)["controlledCommitWitnesses"])
+
+
+@pytest.mark.parametrize("raw", [0.0, 0.06, 0.17, 0.5, 1.0])
+def test_controlled_scaled_weight_bits(raw):
+    import struct
+    bits = lambda v: struct.unpack("<I", struct.pack("<f", v))[0]
+    f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+    effective = bits(f32(raw) * f32(0.05))
+    assert controlled_weight_evidence(bits(raw), effective, bits(0.05), True)
+    assert not controlled_weight_evidence(bits(raw), effective ^ 1, bits(0.05), True)
+    assert not controlled_weight_evidence(bits(raw), effective, bits(1.0), True)
+    assert controlled_weight_evidence(bits(raw), bits(raw), bits(1.0), False)
+
+
+@pytest.mark.parametrize("raw_bits", [0x7FC00000, 0x7F800000, 0xBF800000, 0x40000000, -1, 1 << 32])
+def test_controlled_invalid_weight_bits(raw_bits):
+    assert not controlled_weight_evidence(raw_bits, 0, 0x3D4CCCCD, True)

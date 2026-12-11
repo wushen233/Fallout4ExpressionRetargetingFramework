@@ -122,6 +122,7 @@ namespace ferf::retarget
             std::uint64_t ownedFloatHash = 0, ownedPackedHash = 0;
             bool featureCommit = false;
             ControlledResult controlled = ControlledResult::None;
+            ControlledGate controlledGate = ControlledGate::None;
             bool substituted = false;
             std::uint32_t appliedMismatch = 0;
             std::uint64_t appliedActualHash = 0;
@@ -156,6 +157,8 @@ namespace ferf::retarget
             std::array<float, kNativeChannelCount> sourceWeights{};
             std::array<bool, kNativeChannelCount> sourcePresent{};
             ProxyEvalResult proxy;
+            float rawProxyWeight = 0.0F;
+            bool scaledExperiment = false;
             std::uintptr_t proxyRecord = 0;
             ResolvedInputs resolved;
         };
@@ -964,7 +967,7 @@ namespace ferf::retarget
         g_runtime.status.reason = g_runtime.status.controlledCommitArmed ?
             "R8 isolated one-shot experiment armed; general write qualification false" :
             "shadow-only; controlled commit not armed";
-        REX::INFO("[FERF] controlledCommitArmed={} processBudget=1 weightLimit=0.05 featureOnly=true captureOnly=true",
+        REX::INFO("[FERF] controlledCommitArmed={} processBudget=1 weightLimit=0.05 experimentGain=0.05 featureOnly=true captureOnly=true",
             g_runtime.status.controlledCommitArmed);
         return g_runtime.status;
     }
@@ -1384,54 +1387,78 @@ namespace ferf::retarget
     const void* SelectControlledCommit(void* geometry, const void* xyz) noexcept
     {
         auto& n = t_dispatch.numeric;
-        if (!g_runtime.status.controlledCommitArmed || g_runtime.stickyWriteDisabled.load() || n.substituted) { return xyz; }
+        const auto reject = [&](ControlledGate reason) {
+            n.controlledGate = reason;
+            return xyz;
+        };
+        if (!g_runtime.status.controlledCommitArmed) { return reject(ControlledGate::Disabled); }
+        if (g_runtime.stickyWriteDisabled.load()) { return reject(ControlledGate::StickyDisabled); }
+        if (n.substituted) { return reject(ControlledGate::AlreadySubstituted); }
         n.controlled = ControlledResult::Ineligible;
-        // All checks here PRECEDE the only original forward. Never use an
-        // EndDispatch result from the current update as permission to write.
+        // First failing gate, in deterministic order; no relaxation.
         if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || !t_update.target ||
             t_update.targetAmbiguous || t_update.targetCandidates != 1 || t_update.actor != 0x14 ||
-            t_update.currentShape != geometry || t_update.resolvedMorphData != t_dispatch.morphData ||
-            !t_update.declared.complete || t_update.declared.matches != 1 || !t_update.declared.part ||
-            !t_update.resetEntered || !t_update.commitReturned || !t_update.basisValid ||
-            !t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible ||
-            !t_dispatch.planBuilt || !t_dispatch.lockedSample || t_dispatch.decodeBasis != 1 ||
-            t_dispatch.evaluatorEntries != 1 || n.commits != 1 || n.prepare != 10 || n.floating != 1 ||
-            n.owned.status != OwnedCommitStatus::Prepared || !n.featureCommit ||
-            n.owned.changedPacked == 0 || !t_dispatch.topologyMatch ||
-            t_dispatch.proxy.state != ProxyInputState::Positive ||
+            t_update.currentShape != geometry || t_update.resolvedMorphData != t_dispatch.morphData) {
+            return reject(ControlledGate::Target);
+        }
+        if (!t_update.declared.complete || t_update.declared.matches != 1 || !t_update.declared.part) {
+            return reject(ControlledGate::Declaration);
+        }
+        if (!t_update.resetEntered || !t_update.commitReturned || !t_update.basisValid) {
+            return reject(ControlledGate::Reset);
+        }
+        if (!t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible) {
+            return reject(ControlledGate::NativePrefix);
+        }
+        if (!t_dispatch.planBuilt || !t_dispatch.lockedSample || t_dispatch.decodeBasis != 1) {
+            return reject(ControlledGate::Plan);
+        }
+        if (t_dispatch.evaluatorEntries != 1 || n.commits != 1 || n.prepare != 10 || n.floating != 1 ||
+            n.owned.status != OwnedCommitStatus::Prepared) { return reject(ControlledGate::Numeric); }
+        if (!n.featureCommit) { return reject(ControlledGate::Route); }
+        if (n.owned.changedPacked == 0) { return reject(ControlledGate::NoPackedChange); }
+        if (!t_dispatch.topologyMatch) { return reject(ControlledGate::Topology); }
+        if (t_dispatch.proxy.state != ProxyInputState::Positive || !t_dispatch.scaledExperiment ||
             !std::isfinite(t_dispatch.proxy.weight) || t_dispatch.proxy.weight <= 0.0F ||
-            t_dispatch.proxy.weight > 0.05F || reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
-            !CurrentCommitDomain(geometry) || std::fegetround() != FE_TONEAREST ||
-            runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend ||
-            !runtime::VerifyOgResourceChain(g_runtime.moduleBase) ||
-            !t_update.resolverChain.SameIdentity(t_dispatch.entryChain) ||
-            !t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain) ||
-            !t_dispatch.entryAnchor.valid || t_dispatch.entryAnchor != t_dispatch.lockedAnchor) {
-            return xyz;
+            t_dispatch.proxy.weight > kControlledGain ||
+            t_dispatch.proxy.weight != ControlledWeight(t_dispatch.rawProxyWeight)) {
+            return reject(ControlledGate::Weight);
+        }
+        if (reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
+            !CurrentCommitDomain(geometry) || std::fegetround() != FE_TONEAREST) {
+            return reject(ControlledGate::Domain);
+        }
+        if (runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend ||
+            !runtime::VerifyOgResourceChain(g_runtime.moduleBase)) { return reject(ControlledGate::Backend); }
+        if (!t_update.resolverChain.SameIdentity(t_dispatch.entryChain) ||
+            !t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain)) { return reject(ControlledGate::Chain); }
+        if (!t_dispatch.entryAnchor.valid || t_dispatch.entryAnchor != t_dispatch.lockedAnchor) {
+            return reject(ControlledGate::Anchor);
         }
         std::uint32_t owner = 0, depth = 0;
         if (!ReadCommitLock(geometry, owner, depth) || owner != n.lockOwner ||
-            depth != 1 || n.lockDepthBefore != depth) { return xyz; }
+            depth != 1 || n.lockDepthBefore != depth) { return reject(ControlledGate::Lock); }
         const auto now = ReadResourceChain(t_update.node, geometry, t_dispatch.morphData);
-        if (!t_dispatch.lockedChain.SameIdentity(now) ||
-            ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord) != t_dispatch.lockedAnchor) { return xyz; }
-        // Recheck actual index domain in the current locked interval.
+        if (!t_dispatch.lockedChain.SameIdentity(now)) { return reject(ControlledGate::CurrentChain); }
+        if (ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord) != t_dispatch.lockedAnchor) {
+            return reject(ControlledGate::CurrentAnchor);
+        }
         const auto topology = ComputeTopology(geometry, g_runtime.asset);
         if (topology.result.status != TopologyStatus::Exact || topology.result.actualHash != g_runtime.asset.topologyHash ||
             topology.renderer != t_dispatch.topology.renderer || topology.indexBuffer != t_dispatch.topology.indexBuffer ||
-            topology.data != t_dispatch.topology.data) { return xyz; }
+            topology.data != t_dispatch.topology.data) { return reject(ControlledGate::CurrentTopology); }
         const auto token = CurrentBindingToken();
         const auto epoch = t_update.lifecycleEpoch;
         const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
-        if (!lock) { return xyz; }
+        if (!lock) { return reject(ControlledGate::BindingBusy); }
         if (g_runtime.controlled.State() != ControlledState::Idle) {
-            n.controlled = ControlledResult::BudgetUsed; return xyz;
+            n.controlled = ControlledResult::BudgetUsed; return reject(ControlledGate::BudgetUsed);
         }
         if (epoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load() ||
             g_runtime.stickyWriteDisabled.load() || g_runtime.priorReadyEpoch != epoch ||
             g_runtime.priorReadyThread != owner || g_runtime.priorReadyToken != token ||
             !g_runtime.binding.Matches(epoch, token, g_runtime.config.minimumStableUpdates)) {
-            n.controlled = ControlledResult::Warmup; return xyz;
+            n.controlled = ControlledResult::Warmup; return reject(ControlledGate::PriorBinding);
         }
         // Re-read original input at the final admission boundary, after all
         // metadata observations. A changed source must never be replaced.
@@ -1443,10 +1470,11 @@ namespace ferf::retarget
             NumericHash(owned) != n.ownedFloatHash ||
             !CurrentCommitDomain(geometry) || !ReadCommitLock(geometry, owner, depth) ||
             owner != n.lockOwner || depth != 1) {
-            return xyz;
+            return reject(ControlledGate::FinalCheck);
         }
         // Consume budget before forwarding, even if post verification fails.
-        if (!g_runtime.controlled.Select(true)) { return xyz; }
+        if (!g_runtime.controlled.Select(true)) { return reject(ControlledGate::SessionRejected); }
+        n.controlledGate = ControlledGate::Admitted;
         g_runtime.applicationToken = token;
         g_runtime.applicationEpoch = epoch;
         g_runtime.applicationThread = owner;
@@ -1576,6 +1604,13 @@ namespace ferf::retarget
         t_dispatch.proxy = EvaluateSingleSource(
             g_runtime.graph, g_runtime.sourceChannel,
             t_dispatch.sourceWeights, t_dispatch.sourcePresent);
+        t_dispatch.rawProxyWeight = t_dispatch.proxy.weight;
+        t_dispatch.scaledExperiment = g_runtime.status.controlledCommitArmed;
+        if (t_dispatch.scaledExperiment && t_dispatch.proxy.state == ProxyInputState::Positive) {
+            t_dispatch.proxy.weight = ControlledWeight(t_dispatch.rawProxyWeight);
+            // Underflow must not manufacture positive weight or a candidate.
+            if (t_dispatch.proxy.weight == 0.0F) { t_dispatch.proxy.state = ProxyInputState::ExplicitZero; }
+        }
         t_dispatch.completeResolution = ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved);
         if (!t_dispatch.completeResolution || a_morphData != t_update.resolvedMorphData ||
             !g_runtime.status.assetValid) {
@@ -1688,7 +1723,7 @@ namespace ferf::retarget
     }
 
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 9>& lifetime) noexcept
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 10>& lifetime) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1908,6 +1943,18 @@ namespace ferf::retarget
         control.dispatchGeometry = binding.dispatchGeometry;
         control.count = n.components;
         control.flag = static_cast<std::uint8_t>(n.controlled) | (n.substituted ? 0x80 : 0);
+        auto& admission = lifetime[9];
+        admission.site = diagnostics::Site::ControlledAdmission;
+        admission.shape = static_cast<std::uintptr_t>(n.controlledGate);
+        admission.geometry = n.temporary;
+        admission.morphData = binding.morphData;
+        admission.base = std::bit_cast<std::uint32_t>(t_dispatch.rawProxyWeight);
+        admission.resourceArgument = std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight);
+        admission.auxiliary = t_dispatch.scaledExperiment ? std::bit_cast<std::uint32_t>(kControlledGain) : std::bit_cast<std::uint32_t>(1.0F);
+        admission.node = binding.node;
+        admission.dispatchGeometry = binding.dispatchGeometry;
+        admission.count = n.components;
+        admission.flag = t_dispatch.scaledExperiment ? 1 : 0;
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
