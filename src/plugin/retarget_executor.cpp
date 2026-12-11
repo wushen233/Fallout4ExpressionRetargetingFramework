@@ -10,6 +10,7 @@
 #include "ferf/tri_resource.h"
 #include "ferf/topology.h"
 #include "ferf/resource_binding.h"
+#include "ferf/controlled_commit.h"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -120,6 +121,10 @@ namespace ferf::retarget
             std::uint32_t lockOwner = 0, lockDepthBefore = 0, lockDepthAfter = 0;
             std::uint64_t ownedFloatHash = 0, ownedPackedHash = 0;
             bool featureCommit = false;
+            ControlledResult controlled = ControlledResult::None;
+            bool substituted = false;
+            std::uint32_t appliedMismatch = 0;
+            std::uint64_t appliedActualHash = 0;
             std::uintptr_t temporary = 0;
             std::uint32_t components = 0, commits = 0;
         };
@@ -185,6 +190,11 @@ namespace ferf::retarget
             LockFn acquireGeometry = nullptr;
             UnlockFn releaseGeometry = nullptr;
             BindingObservation binding;
+            ControlledCommitSession controlled;
+            ObservedBinding priorReadyToken{}, applicationToken{};
+            std::uint64_t priorReadyEpoch = 0, applicationEpoch = 0;
+            std::uint32_t priorReadyThread = 0, applicationThread = 0;
+            std::atomic<std::uint64_t> controlledPassed{0}, controlledFailed{0}, recoveryPassed{0}, recoveryFailed{0};
             std::mutex bindingMutex;
             std::atomic<std::uint64_t> lifecycleEpoch{1};
             std::atomic_bool loadBlocked{false};
@@ -217,6 +227,12 @@ namespace ferf::retarget
                 acquireGeometry = nullptr;
                 releaseGeometry = nullptr;
                 binding = {};
+                controlled = {};
+                priorReadyToken = {}; applicationToken = {};
+                priorReadyEpoch = applicationEpoch = 0;
+                priorReadyThread = applicationThread = 0;
+                controlledPassed.store(0); controlledFailed.store(0);
+                recoveryPassed.store(0); recoveryFailed.store(0);
                 lifecycleEpoch.store(1);
                 loadBlocked.store(false);
                 resourceLayoutVerified = false;
@@ -795,6 +811,7 @@ namespace ferf::retarget
         }
         config.enabled = GetPrivateProfileIntW(L"Retarget", L"EnableRetargetExecutor", 0, path.c_str()) == 1;
         config.write = GetPrivateProfileIntW(L"Retarget", L"EnableRetargetWrite", 0, path.c_str()) == 1;
+        config.controlledCommit = GetPrivateProfileIntW(L"Retarget", L"EnableControlledCommitExperiment", 0, path.c_str()) == 1;
         config.discovery = GetPrivateProfileIntW(L"Retarget", L"RetargetDiscovery", 0, path.c_str()) == 1;
         config.requireReset = GetPrivateProfileIntW(L"Retarget", L"RequireResetEachUpdate", 1, path.c_str()) == 1;
         config.targetShapeName = ReadProfileString(L"TargetShapeName", L"", path);
@@ -936,7 +953,19 @@ namespace ferf::retarget
             a_config.targetShapeName.empty() ? "UNIQUE_VERTEX_DOMAIN" : a_config.targetShapeName);
         REX::INFO("[FERF] OG CPU index source layout fingerprint={}",
             runtime::VerifyOgCpuIndexLayout(g_runtime.moduleBase) ? "PASS" : "UNQUALIFIED");
-        g_runtime.status.reason = "shadow-only; proxy writes locked";
+        // R8 first application is deliberately tied to the audited OG test
+        // profile. No general write eligibility or AE support is asserted.
+        g_runtime.status.controlledCommitArmed = a_config.write && a_config.controlledCommit &&
+            a_config.requireReset && !a_config.discovery && a_config.minimumStableUpdates >= 3 &&
+            a_config.targetActorFormId == 0x14 && a_config.targetShapeName == "Shinano_Head" &&
+            a_config.proxyRecordName == "FERF_Test_Mouth_Open" && g_runtime.sourceChannel == 41 &&
+            _stricmp(hash.c_str(), "31956ffefd623152d2db500afa3115103c41eed7f3b6834ab374842334dacc0f") == 0 &&
+            g_runtime.resourceLayoutVerified && a_backend == runtime::EvaluatorBackend::VerifiedCET;
+        g_runtime.status.reason = g_runtime.status.controlledCommitArmed ?
+            "R8 isolated one-shot experiment armed; general write qualification false" :
+            "shadow-only; controlled commit not armed";
+        REX::INFO("[FERF] controlledCommitArmed={} processBudget=1 weightLimit=0.05 featureOnly=true captureOnly=true",
+            g_runtime.status.controlledCommitArmed);
         return g_runtime.status;
     }
 
@@ -977,7 +1006,10 @@ namespace ferf::retarget
         if (--t_updateDepth != 0) { return; }
         if (t_update.target && (!t_update.bindingObserved || t_update.targetAmbiguous)) {
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
-            if (lock && t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load()) { g_runtime.binding.Invalidate(); }
+            if (lock && t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load()) {
+                g_runtime.binding.Invalidate();
+                g_runtime.priorReadyEpoch = 0;
+            }
         }
         t_dispatch = {};
         t_update = {};
@@ -1283,6 +1315,7 @@ namespace ferf::retarget
         witness.flag = n.prepare;
         ++n.commits;
         if (n.commits != 1) {
+            if (n.substituted) { g_runtime.stickyWriteDisabled.store(true); n.controlled = ControlledResult::Failed; }
             if (n.owned.status != OwnedCommitStatus::NotAttempted) { n.owned.status = OwnedCommitStatus::InvalidContext; }
             n.floating = witness.flag = 6; return true;
         }
@@ -1337,6 +1370,92 @@ namespace ferf::retarget
         return true;
     }
 
+    ObservedBinding CurrentBindingToken() noexcept
+    {
+        const auto& chain = t_dispatch.entryChain;
+        const auto& anchor = t_dispatch.entryAnchor;
+        return {{reinterpret_cast<std::uintptr_t>(t_update.node),
+            reinterpret_cast<std::uintptr_t>(t_dispatch.geometry), chain.container, chain.extra, chain.holder,
+            chain.link, chain.middle, chain.owner, chain.morphData, chain.nodeResource, chain.animation,
+            anchor.table, anchor.primary, anchor.count, t_dispatch.proxyRecord, anchor.payload,
+            t_dispatch.topology.renderer, t_dispatch.topology.indexBuffer, t_dispatch.topology.data, t_update.basisBase}};
+    }
+
+    const void* SelectControlledCommit(void* geometry, const void* xyz) noexcept
+    {
+        auto& n = t_dispatch.numeric;
+        if (!g_runtime.status.controlledCommitArmed || g_runtime.stickyWriteDisabled.load() || n.substituted) { return xyz; }
+        n.controlled = ControlledResult::Ineligible;
+        // All checks here PRECEDE the only original forward. Never use an
+        // EndDispatch result from the current update as permission to write.
+        if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || !t_update.target ||
+            t_update.targetAmbiguous || t_update.targetCandidates != 1 || t_update.actor != 0x14 ||
+            t_update.currentShape != geometry || t_update.resolvedMorphData != t_dispatch.morphData ||
+            !t_update.declared.complete || t_update.declared.matches != 1 || !t_update.declared.part ||
+            !t_update.resetEntered || !t_update.commitReturned || !t_update.basisValid ||
+            !t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible ||
+            !t_dispatch.planBuilt || !t_dispatch.lockedSample || t_dispatch.decodeBasis != 1 ||
+            t_dispatch.evaluatorEntries != 1 || n.commits != 1 || n.prepare != 10 || n.floating != 1 ||
+            n.owned.status != OwnedCommitStatus::Prepared || !n.featureCommit ||
+            n.owned.changedPacked == 0 || !t_dispatch.topologyMatch ||
+            t_dispatch.proxy.state != ProxyInputState::Positive ||
+            !std::isfinite(t_dispatch.proxy.weight) || t_dispatch.proxy.weight <= 0.0F ||
+            t_dispatch.proxy.weight > 0.05F || reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
+            !CurrentCommitDomain(geometry) || std::fegetround() != FE_TONEAREST ||
+            runtime::IdentifyEvaluatorBackend(g_runtime.moduleBase) != g_runtime.backend ||
+            !runtime::VerifyOgResourceChain(g_runtime.moduleBase) ||
+            !t_update.resolverChain.SameIdentity(t_dispatch.entryChain) ||
+            !t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain) ||
+            !t_dispatch.entryAnchor.valid || t_dispatch.entryAnchor != t_dispatch.lockedAnchor) {
+            return xyz;
+        }
+        std::uint32_t owner = 0, depth = 0;
+        if (!ReadCommitLock(geometry, owner, depth) || owner != n.lockOwner ||
+            depth != 1 || n.lockDepthBefore != depth) { return xyz; }
+        const auto now = ReadResourceChain(t_update.node, geometry, t_dispatch.morphData);
+        if (!t_dispatch.lockedChain.SameIdentity(now) ||
+            ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord) != t_dispatch.lockedAnchor) { return xyz; }
+        // Recheck actual index domain in the current locked interval.
+        const auto topology = ComputeTopology(geometry, g_runtime.asset);
+        if (topology.result.status != TopologyStatus::Exact || topology.result.actualHash != g_runtime.asset.topologyHash ||
+            topology.renderer != t_dispatch.topology.renderer || topology.indexBuffer != t_dispatch.topology.indexBuffer ||
+            topology.data != t_dispatch.topology.data) { return xyz; }
+        const auto token = CurrentBindingToken();
+        const auto epoch = t_update.lifecycleEpoch;
+        const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
+        if (!lock) { return xyz; }
+        if (g_runtime.controlled.State() != ControlledState::Idle) {
+            n.controlled = ControlledResult::BudgetUsed; return xyz;
+        }
+        if (epoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load() ||
+            g_runtime.stickyWriteDisabled.load() || g_runtime.priorReadyEpoch != epoch ||
+            g_runtime.priorReadyThread != owner || g_runtime.priorReadyToken != token ||
+            !g_runtime.binding.Matches(epoch, token, g_runtime.config.minimumStableUpdates)) {
+            n.controlled = ControlledResult::Warmup; return xyz;
+        }
+        // Re-read original input at the final admission boundary, after all
+        // metadata observations. A changed source must never be replaced.
+        auto actual = std::span(t_actualXYZ).first(n.components);
+        const auto native = std::span(t_nativeXYZ).first(n.components);
+        const auto owned = std::span(t_ownedXYZ).first(n.components);
+        if (!ReadBytes(n.temporary, actual.data(), actual.size_bytes()) ||
+            std::memcmp(actual.data(), native.data(), actual.size_bytes()) != 0 ||
+            NumericHash(owned) != n.ownedFloatHash ||
+            !CurrentCommitDomain(geometry) || !ReadCommitLock(geometry, owner, depth) ||
+            owner != n.lockOwner || depth != 1) {
+            return xyz;
+        }
+        // Consume budget before forwarding, even if post verification fails.
+        if (!g_runtime.controlled.Select(true)) { return xyz; }
+        g_runtime.applicationToken = token;
+        g_runtime.applicationEpoch = epoch;
+        g_runtime.applicationThread = owner;
+        n.controlled = ControlledResult::Selected;
+        n.substituted = true;
+        g_runtime.mergedExecutions.fetch_add(1);
+        return t_ownedXYZ.data();
+    }
+
     void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept
     {
         auto& n = t_dispatch.numeric;
@@ -1376,11 +1495,26 @@ namespace ferf::retarget
             actual = hash(actual, observed);
             if (n.proxyStatus == ProxyShadowStatus::Prepared) { merged = hash(merged, PackOgBasis(t_mergedXYZ[i])); }
             witness.shape += observed != want;
+            if (n.substituted) { n.appliedMismatch += observed != PackOgBasis(t_ownedXYZ[i]); }
         }
         witness.base = expected;
         witness.auxiliary = actual;
         if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = merged; }
         n.packed = witness.flag = witness.shape == 0 ? 1 : 9;
+        if (n.substituted) {
+            n.appliedActualHash = actual;
+            std::uint32_t ownerAfter = 0;
+            const bool exact = n.controlled == ControlledResult::Selected && n.appliedMismatch == 0 &&
+                actual == n.ownedPackedHash && n.ownedPackedHash == merged &&
+                ReadCommitLock(geometry, ownerAfter, n.lockDepthAfter) && ownerAfter == n.lockOwner &&
+                n.lockDepthAfter == n.lockDepthBefore && CurrentCommitDomain(geometry);
+            // 11 is substituted, not native packed equality.
+            n.packed = witness.flag = exact ? 11 : 9;
+            n.owned.status = exact ? OwnedCommitStatus::Exact : OwnedCommitStatus::ContextChanged;
+            n.controlled = exact ? ControlledResult::AppliedExact : ControlledResult::Failed;
+            if (!exact) { g_runtime.stickyWriteDisabled.store(true); }
+            return;
+        }
         if (n.owned.status == OwnedCommitStatus::Prepared) {
             std::uint32_t ownerAfter = 0;
             if (!ReadCommitLock(geometry, ownerAfter, n.lockDepthAfter) || ownerAfter != n.lockOwner ||
@@ -1483,6 +1617,10 @@ namespace ferf::retarget
         ++t_dispatch.evaluatorEntries;
         t_dispatch.actualCount = a_count;
         if (t_dispatch.evaluatorCalled) {
+            if (t_dispatch.numeric.substituted) {
+                g_runtime.stickyWriteDisabled.store(true);
+                t_dispatch.numeric.controlled = ControlledResult::Failed;
+            }
             if (t_dispatch.injected) {
                 REX::CRITICAL("[FERF] retarget executor observed a second evaluator entry after injection");
                 TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
@@ -1550,7 +1688,7 @@ namespace ferf::retarget
     }
 
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 8>& lifetime) noexcept
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 9>& lifetime) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1593,13 +1731,7 @@ namespace ferf::retarget
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
             if (lock) {
                 epochCurrent = epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load();
-                const auto& chain = t_dispatch.entryChain;
-                const auto& anchor = t_dispatch.entryAnchor;
-                ObservedBinding token{{reinterpret_cast<std::uintptr_t>(t_update.node),
-                    reinterpret_cast<std::uintptr_t>(t_dispatch.geometry), chain.container, chain.extra, chain.holder,
-                    chain.link, chain.middle, chain.owner, chain.morphData, chain.nodeResource, chain.animation,
-                    anchor.table, anchor.primary, anchor.count, t_dispatch.proxyRecord, anchor.payload,
-                    t_dispatch.topology.renderer, t_dispatch.topology.indexBuffer, t_dispatch.topology.data, t_update.basisBase}};
+                const auto token = CurrentBindingToken();
                 const bool first = !t_update.bindingObserved;
                 t_update.bindingObserved = true;
                 t_dispatch.bindingStable = g_runtime.binding.Observe(epoch, token,
@@ -1633,7 +1765,48 @@ namespace ferf::retarget
         const bool ownedReady = candidate && n.owned.status == OwnedCommitStatus::Exact;
         if (ownedReady) { g_runtime.ownedCommitReady.fetch_add(1); }
         if (candidate) { g_runtime.candidateShadowPlans.fetch_add(1); }
-        else if (t_dispatch.proxy.state == ProxyInputState::Positive) { g_runtime.rejectedPlans.fetch_add(1); }
+        else if (!n.substituted && t_dispatch.proxy.state == ProxyInputState::Positive) { g_runtime.rejectedPlans.fetch_add(1); }
+        if (g_runtime.status.controlledCommitArmed) {
+            const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
+            if (lock) {
+                const auto token = CurrentBindingToken();
+                const bool same = epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
+                    epoch == g_runtime.applicationEpoch && token == g_runtime.applicationToken &&
+                    GetCurrentThreadId() == g_runtime.applicationThread;
+                const bool common = epochCurrent && chainConsistent && anchorConsistent && backendMatch &&
+                    t_dispatch.bindingStable && t_dispatch.topologyMatch && t_update.resetEntered &&
+                    t_update.commitReturned && t_update.basisValid && t_dispatch.decodeBasis == 1 &&
+                    t_dispatch.evaluatorEntries == 1 && n.commits == 1;
+                if (n.substituted) {
+                    const bool passed = same && common && n.controlled == ControlledResult::AppliedExact;
+                    if (g_runtime.controlled.Finish(passed)) { g_runtime.controlledPassed.fetch_add(1); }
+                    else {
+                        n.controlled = ControlledResult::Failed;
+                        g_runtime.controlledFailed.fetch_add(1);
+                        g_runtime.stickyWriteDisabled.store(true);
+                    }
+                } else if (g_runtime.controlled.State() == ControlledState::Applied) {
+                    const bool recovered = same && common && numericExact;
+                    if (g_runtime.controlled.Recover(recovered)) {
+                        n.controlled = ControlledResult::RecoveryExact;
+                        g_runtime.recoveryPassed.fetch_add(1);
+                    } else {
+                        n.controlled = ControlledResult::RecoveryFailed;
+                        g_runtime.recoveryFailed.fetch_add(1);
+                        g_runtime.stickyWriteDisabled.store(true);
+                    }
+                }
+                if (ownedReady && !n.substituted && !g_runtime.stickyWriteDisabled.load()) {
+                    g_runtime.priorReadyEpoch = epoch;
+                    g_runtime.priorReadyToken = token;
+                    g_runtime.priorReadyThread = GetCurrentThreadId();
+                } else { g_runtime.priorReadyEpoch = 0; }
+            } else if (n.substituted) {
+                n.controlled = ControlledResult::Failed;
+                g_runtime.controlledFailed.fetch_add(1);
+                g_runtime.stickyWriteDisabled.store(true);
+            }
+        }
         const auto& e = t_dispatch.topology;
         topology.site = diagnostics::Site::TopologyBuffer;
         topology.shape = e.renderer;
@@ -1723,6 +1896,18 @@ namespace ferf::retarget
         owned.dispatchGeometry = binding.dispatchGeometry;
         owned.count = n.components;
         owned.flag = static_cast<std::uint8_t>(n.owned.status) | (n.featureCommit ? 0x40 : 0) | (ownedReady ? 0x80 : 0);
+        auto& control = lifetime[8];
+        control.site = diagnostics::Site::ControlledCommit;
+        control.shape = n.appliedMismatch;
+        control.geometry = n.temporary;
+        control.morphData = binding.morphData;
+        control.base = n.substituted ? n.ownedPackedHash : 0;
+        control.resourceArgument = n.appliedActualHash;
+        control.auxiliary = std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight);
+        control.node = binding.node;
+        control.dispatchGeometry = binding.dispatchGeometry;
+        control.count = n.components;
+        control.flag = static_cast<std::uint8_t>(n.controlled) | (n.substituted ? 0x80 : 0);
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -1760,6 +1945,8 @@ namespace ferf::retarget
         g_runtime.loadBlocked.store(loadBlocked);
         g_runtime.lifecycleEpoch.fetch_add(1);
         g_runtime.binding.Invalidate();
+        g_runtime.priorReadyEpoch = 0;
+        g_runtime.controlled.Interrupt();
     }
 
     diagnostics::RetargetManifestSnapshot ManifestSnapshot()
@@ -1770,6 +1957,12 @@ namespace ferf::retarget
             .assetValid = g_runtime.status.assetValid,
             .shadowReady = g_runtime.status.shadowReady,
             .stickyWriteDisabled = g_runtime.stickyWriteDisabled.load(),
+            .controlledCommitArmed = g_runtime.status.controlledCommitArmed,
+            .controlledState = static_cast<std::uint32_t>(g_runtime.controlled.State()),
+            .controlledPassed = g_runtime.controlledPassed.load(),
+            .controlledFailed = g_runtime.controlledFailed.load(),
+            .recoveryPassed = g_runtime.recoveryPassed.load(),
+            .recoveryFailed = g_runtime.recoveryFailed.load(),
             .stableUpdates = g_runtime.binding.Stable(),
             .lifecycleEpoch = g_runtime.lifecycleEpoch.load(),
             .observationSerial = g_runtime.binding.Serial(),

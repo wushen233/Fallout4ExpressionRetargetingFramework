@@ -5,6 +5,7 @@
 #include "ferf/numeric_oracle.h"
 #include "ferf/packed_basis.h"
 #include "ferf/resource_binding.h"
+#include "ferf/controlled_commit.h"
 
 #include <algorithm>
 #include <array>
@@ -137,6 +138,18 @@ bool TestTriResourceAndExecutor()
     if (CompareOwnedCommit(actualNative,mismatch,ownedScratch,local,0.5F).status != OwnedCommitStatus::InvalidDomain) { return false; }
     local.bytes.back()=2;
     if (CompareOwnedCommit(actualNative,once,ownedScratch,local,0.5F).status != OwnedCommitStatus::ArithmeticFailed) { return false; }
+    ControlledCommitSession single;
+    if (single.Select(false) || !single.Select(true) || single.Select(true) ||
+        !single.Finish(true) || single.Select(true) || !single.Recover(true) || single.Select(true) ||
+        single.State() != ControlledState::Recovered) { return false; }
+    ControlledCommitSession failed;
+    if (!failed.Select(true) || failed.Finish(false) || failed.Select(true) ||
+        failed.State() != ControlledState::Failed) { return false; }
+    ControlledCommitSession interrupted;
+    if (!interrupted.Select(true)) { return false; }
+    interrupted.Interrupt();
+    if (interrupted.Finish(true) || interrupted.Select(true) ||
+        interrupted.State() != ControlledState::Interrupted) { return false; }
     ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
         .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
     auto changedChain = chain;

@@ -13,6 +13,9 @@ namespace ferf::diagnostics
         bool assetValid = false;
         bool shadowReady = false;
         bool stickyWriteDisabled = false;
+        bool controlledCommitArmed = false;
+        std::uint32_t controlledState = 0;
+        std::uint64_t controlledPassed = 0, controlledFailed = 0, recoveryPassed = 0, recoveryFailed = 0;
         std::uint32_t stableUpdates = 0;
         std::uint64_t lifecycleEpoch = 0;
         std::uint64_t observationSerial = 0;
@@ -44,6 +47,12 @@ namespace ferf::diagnostics
             << "    \"shadowReady\": " << (s.shadowReady ? "true" : "false") << ",\n"
             << "    \"writeEligible\": false,\n"
             << "    \"stickyWriteDisabled\": " << (s.stickyWriteDisabled ? "true" : "false") << ",\n"
+            << "    \"controlledCommitArmed\": " << (s.controlledCommitArmed ? "true" : "false") << ",\n"
+            << "    \"controlledState\": " << s.controlledState << ",\n"
+            << "    \"controlledPassed\": " << s.controlledPassed << ",\n"
+            << "    \"controlledFailed\": " << s.controlledFailed << ",\n"
+            << "    \"recoveryPassed\": " << s.recoveryPassed << ",\n"
+            << "    \"recoveryFailed\": " << s.recoveryFailed << ",\n"
             << "    \"stableUpdates\": " << s.stableUpdates << ",\n"
             << "    \"lifecycleEpoch\": " << s.lifecycleEpoch << ",\n"
             << "    \"observationSerial\": " << s.observationSerial << ",\n"

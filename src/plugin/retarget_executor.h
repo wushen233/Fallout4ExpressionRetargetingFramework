@@ -19,6 +19,7 @@ namespace ferf::retarget
     {
         bool enabled = false;
         bool write = false;
+        bool controlledCommit = false;
         bool discovery = false;
         bool requireReset = true;
         std::uint32_t targetActorFormId = 0;
@@ -38,6 +39,7 @@ namespace ferf::retarget
         bool assetValid = false;
         bool shadowReady = false;
         bool writeEligible = false;
+        bool controlledCommitArmed = false;
         std::string reason;
     };
 
@@ -67,6 +69,7 @@ namespace ferf::retarget
     void OnDecoded(void* destination, std::uint32_t count) noexcept;
     bool BeginNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature,
                             diagnostics::TraceEvent& witness) noexcept;
+    const void* SelectControlledCommit(void* geometry, const void* xyz) noexcept;
     void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept;
     void BeginDispatch(
         void* a_morphData,
@@ -75,7 +78,7 @@ namespace ferf::retarget
         const float* a_weights,
         void* a_geometry) noexcept;
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 8>& lifetime) noexcept;
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 9>& lifetime) noexcept;
     void InvalidateBinding(bool loadBlocked) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,

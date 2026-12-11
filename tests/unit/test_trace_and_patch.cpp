@@ -199,6 +199,9 @@ bool ExportTraceFixtures(const char* path)
                         .auxiliary = part == 0 ? 0ull : (std::uint64_t{4} << 32) | 5,
                         .node = part == 0 ? 0ull : (std::uint64_t{1} << 32) | 1,
                         .dispatchGeometry = 42, .count = 12, .flag = static_cast<std::uint8_t>(part == 0 ? 0 : 193)}, [] {});
+                    capture.Observe({.thread = 7, .site = Site::ControlledCommit,
+                        .geometry = 701, .morphData = 123, .auxiliary = part == 0 ? 0u : 0x3E800000u,
+                        .node = 12, .dispatchGeometry = 42, .count = 12}, [] {});
                     capture.Observe({.thread = 7, .site = Site::RetargetPlan,
                         .geometry = 123, .morphData = 123,
                         .auxiliary = part == 0 ? 0ull : (std::uint64_t{2} << 32) | 0x3E800000,

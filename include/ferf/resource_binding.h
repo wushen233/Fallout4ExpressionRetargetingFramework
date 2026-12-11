@@ -50,6 +50,11 @@ namespace ferf
             }
             return _stable >= threshold;
         }
+        [[nodiscard]] bool Matches(std::uint64_t epoch, const ObservedBinding& token,
+                                   unsigned threshold) const noexcept
+        {
+            return _valid && epoch && _epoch == epoch && _token == token && threshold && _stable >= threshold;
+        }
         [[nodiscard]] unsigned Stable() const noexcept { return _stable; }
         [[nodiscard]] std::uint64_t Serial() const noexcept { return _serial; }
     private:

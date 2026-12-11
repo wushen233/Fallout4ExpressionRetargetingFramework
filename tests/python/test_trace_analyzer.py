@@ -63,6 +63,8 @@ def test_cpp_export_to_analyzer(traces):
     assert len(result["numericWitnesses"]) == 2
     assert len(result["numericSummaryWitnesses"]) == 2
     assert len(result["ownedCommitWitnesses"]) == 2
+    assert len(result["controlledCommitWitnesses"]) == 2
+    assert all(not w["substitutedReported"] for w in result["controlledCommitWitnesses"])
     assert [w["ownedReady"] for w in result["ownedCommitWitnesses"]] == [False, True]
     assert result["ownedCommitWitnesses"][1]["changedPackedComponents"] == 4
     assert all(not w["proxyExecuted"] and not w["qualified"] for w in result["ownedCommitWitnesses"])
@@ -248,3 +250,42 @@ def test_owned_commit_wrong_domain_rejected(traces):
     meta, original = traces["events"]
     rows = [replace(r, dispatch_geometry="999") if r.site == 26 else r for r in original]
     assert analyze(rows, meta)["ownedCommitWitnesses"] == []
+
+
+def test_controlled_application_distinguished_from_native_exact(traces):
+    meta, original = traces["events"]
+    # Turn the positive fixture into a substituted packed result. Paired
+    # records and all other domain/identity witnesses remain intact.
+    batch = next(r.parent_invocation for r in original if r.site == 26 and r.flag & 128)
+    evaluator = next(r.event_id for r in original if r.site == 10 and r.parent_invocation == batch)
+    def edit(r):
+        if r.parent_invocation == evaluator and r.site == 24:
+            return replace(r, flag=11, shape="4", auxiliary="2002")
+        if r.parent_invocation != batch:
+            return r
+        if r.site == 25:
+            return replace(r, flag=3, resource_argument=str(0x10B))
+        if r.site == 26:
+            return replace(r, flag=65)
+        if r.site == 22:
+            return replace(r, flag=127)
+        if r.site == 15:
+            return replace(r, flag=207, auxiliary=str((2 << 32) | 0x3CF5C28F))
+        if r.site == 27:
+            return replace(r, flag=133, base="2002", resource_argument="2002", auxiliary=str(0x3CF5C28F))
+        return r
+    rows = [edit(r) for r in original]
+    result = analyze(rows, meta)
+    assert result["controlledCommitWitnesses"][1]["appliedExact"]
+    assert not result["numericWitnesses"][1]["nativeNumericExact"]
+    assert result["numericWitnesses"][1]["proxyExecuted"]
+    bad = [replace(r, resource_argument="999") if r.site == 27 and r.flag & 128 else r for r in rows]
+    assert not any(w["appliedExact"] for w in analyze(bad, meta)["controlledCommitWitnesses"])
+
+
+def test_controlled_recovery_requires_native_exact(traces):
+    meta, original = traces["events"]
+    rows = [replace(r, flag=7) if r.site == 27 and r.auxiliary == "0" else r for r in original]
+    assert analyze(rows, meta)["controlledCommitWitnesses"][0]["recoveryExact"]
+    rows = [replace(r, flag=9) if r.site == 24 else r for r in rows]
+    assert not any(w["recoveryExact"] for w in analyze(rows, meta)["controlledCommitWitnesses"])

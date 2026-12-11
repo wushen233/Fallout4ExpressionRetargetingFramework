@@ -227,7 +227,8 @@ namespace ferf::diagnostics
             TraceEvent before{.thread = GetCurrentThreadId()};
             const bool sampled = g_capture.HasActiveFrame() && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
             if (sampled) { g_capture.Observe(before, [] {}); }
-            forward();
+            const auto* selected = sampled && g_capture.HasActiveFrame() ? retarget::SelectControlledCommit(geometry, xyz) : xyz;
+            forward(selected);
             if (sampled) {
                 TraceEvent after{.thread = GetCurrentThreadId()};
                 retarget::EndNumericCommit(geometry, after);
@@ -237,12 +238,12 @@ namespace ferf::diagnostics
 
         void OnEvaluatorNormalCommit(void* geometry, const void* xyz, std::uint8_t flag) noexcept
         {
-            ObserveNumericCommit(geometry, xyz, flag, false, [&] { ForwardNormalCommit(g_normalCommit, geometry, xyz, flag); });
+            ObserveNumericCommit(geometry, xyz, flag, false, [&](const void* selected) { ForwardNormalCommit(g_normalCommit, geometry, selected, flag); });
         }
 
         void OnEvaluatorFeatureCommit(void* geometry, const void* xyz, const void* aux, std::uint8_t flag) noexcept
         {
-            ObserveNumericCommit(geometry, xyz, flag, true, [&] { ForwardFeatureCommit(g_featureCommit, geometry, xyz, aux, flag); });
+            ObserveNumericCommit(geometry, xyz, flag, true, [&](const void* selected) { ForwardFeatureCommit(g_featureCommit, geometry, selected, aux, flag); });
         }
 
         void OnHeadBatch(void* a_node, void* a_context) noexcept
@@ -270,7 +271,7 @@ namespace ferf::diagnostics
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
-                std::array<TraceEvent, 8> lifetime{};
+                std::array<TraceEvent, 9> lifetime{};
                 if (retarget::EndDispatch(witness, topology, comparison, lifetime)) {
                     g_capture.Observe(topology, [] {});
                     g_capture.Observe(comparison, [] {});
