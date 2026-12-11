@@ -1,5 +1,5 @@
 set_project("Fallout4ExpressionRetargetingFramework")
-set_version("0.3.10")
+set_version("0.3.11")
 set_languages("c++23")
 set_warnings("allextra")
 set_encodings("utf-8")
@@ -59,7 +59,7 @@ if has_config("ferf_build_plugin") or standalone then
             name = "FERF",
             author = "wushen233",
             description = "Fallout 4 Expression Retargeting Framework",
-            version = "0.3.10",
+            version = "0.3.11",
             plugin_template = path.join(os.scriptdir(), "config", "commonlibf4-plugin.cpp.in"),
             options = {
                 sig_scanning = false,
@@ -77,7 +77,7 @@ if has_config("ferf_build_plugin") or standalone then
             'PLUGIN_NAME="FERF"',
             "PLUGIN_VERSION_MAJOR=0",
             "PLUGIN_VERSION_MINOR=3",
-            "PLUGIN_VERSION_PATCH=10"
+            "PLUGIN_VERSION_PATCH=11"
         )
         on_load(function (target)
             local commit = os.iorunv("git", {"rev-parse", "HEAD"}, {curdir = os.scriptdir()}):trim()

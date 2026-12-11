@@ -16,7 +16,7 @@ namespace ferf::diagnostics
     enum class Site : std::uint8_t
     {
         ResetCall1, ResetCall2, NormalCommit, FeatureCommit,
-        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart, GeometryEvaluator, BasisX, BasisY, BasisZ, RetargetDecode, RetargetPlan, TargetUpdate, TargetPart, TopologyBuffer, TopologyCompare, DeclaredHeadPart, ResourceChain, LifetimeBinding, NumericFloat, NumericPacked, NumericSummary, OwnedCommit, ControlledCommit, ControlledAdmission
+        HeadBatch, BatchDispatch, SingleDispatch, AnimationUpdate, ForceResetUpdate, ResolveHeadPart, GeometryEvaluator, BasisX, BasisY, BasisZ, RetargetDecode, RetargetPlan, TargetUpdate, TargetPart, TopologyBuffer, TopologyCompare, DeclaredHeadPart, ResourceChain, LifetimeBinding, NumericFloat, NumericPacked, NumericSummary, OwnedCommit, ControlledCommit, ControlledAdmission, ContinuousSession
     };
 
     enum class SnapshotStatus : std::uint8_t
@@ -98,6 +98,11 @@ namespace ferf::diagnostics
             if (state != 0) {
                 _snapshot.lostScopes = static_cast<std::uint32_t>(state);
             }
+        }
+
+        [[nodiscard]] std::uint64_t ActiveFrameEpoch() const noexcept
+        {
+            return HasActiveFrame() ? _frame->epoch : 0;
         }
 
         bool HasActiveFrame() const noexcept

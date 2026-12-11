@@ -26,14 +26,23 @@ namespace ferf
         FinalCheck, SessionRejected, Admitted
     };
 
-    // Serialized by bindingMutex. Process-lifetime budget of one substitution;
-    // reload does not rearm it. No engine pointer is dereferenced here.
+    inline constexpr unsigned kContinuousBudget = 16;
+    // Serialized by bindingMutex. Fixed process-lifetime budget, terminal
+    // recovery/interruption never rearms it. No engine pointer is dereferenced here.
     class ControlledCommitSession
     {
     public:
+        explicit ControlledCommitSession(bool continuous = false) noexcept :
+            _budget(continuous ? kContinuousBudget : 1) {}
+        [[nodiscard]] bool CanSelect() const noexcept
+        {
+            return _selected < _budget &&
+                (_state == ControlledState::Idle || _state == ControlledState::Applied);
+        }
         bool Select(bool admitted) noexcept
         {
-            if (!admitted || _state != ControlledState::Idle) { return false; }
+            if (!admitted || !CanSelect()) { return false; }
+            ++_selected;
             _state = ControlledState::Selected;
             return true;
         }
@@ -56,7 +65,10 @@ namespace ferf
             }
         }
         [[nodiscard]] ControlledState State() const noexcept { return _state; }
+        [[nodiscard]] unsigned Selected() const noexcept { return _selected; }
+        [[nodiscard]] unsigned Budget() const noexcept { return _budget; }
     private:
         ControlledState _state = ControlledState::Idle;
+        unsigned _budget = 1, _selected = 0;
     };
 }

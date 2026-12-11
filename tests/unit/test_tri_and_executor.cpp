@@ -159,6 +159,23 @@ bool TestTriResourceAndExecutor()
     interrupted.Interrupt();
     if (interrupted.Finish(true) || interrupted.Select(true) ||
         interrupted.State() != ControlledState::Interrupted) { return false; }
+    ControlledCommitSession repeated(true);
+    if (repeated.Budget() != 16 || repeated.Selected() != 0 || repeated.Select(false)) { return false; }
+    for (unsigned i = 0; i < kContinuousBudget; ++i) {
+        if (!repeated.CanSelect() || !repeated.Select(true) || repeated.Select(true) ||
+            !repeated.Finish(true) || repeated.Selected() != i + 1) { return false; }
+    }
+    if (repeated.CanSelect() || repeated.Select(true) || !repeated.Recover(true) ||
+        repeated.State() != ControlledState::Recovered || repeated.Select(true)) { return false; }
+    ControlledCommitSession early(true);
+    if (!early.Select(true) || !early.Finish(true) || !early.Recover(true) || early.Select(true)) { return false; }
+    ControlledCommitSession repeatFail(true);
+    if (!repeatFail.Select(true) || !repeatFail.Finish(true) || !repeatFail.Select(true) ||
+        repeatFail.Finish(false) || repeatFail.Select(true) || repeatFail.Recover(true)) { return false; }
+    ControlledCommitSession repeatGap(true);
+    if (!repeatGap.Select(true) || !repeatGap.Finish(true)) { return false; }
+    repeatGap.Interrupt();
+    if (repeatGap.CanSelect() || repeatGap.Recover(true) || repeatGap.State() != ControlledState::Interrupted) { return false; }
     ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
         .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
     auto changedChain = chain;

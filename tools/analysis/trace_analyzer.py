@@ -42,6 +42,7 @@ SITE_NAMES = {
     26: "OwnedCommit",
     27: "ControlledCommit",
     28: "ControlledAdmission",
+    29: "ContinuousSession",
 }
 
 
@@ -88,6 +89,45 @@ def controlled_weight_evidence(raw_bits: int, effective_bits: int, gain_bits: in
         return False
     expected = struct.unpack("<I", struct.pack("<f", raw * gain))[0]
     return expected == effective_bits and 0 <= effective <= gain
+
+
+def summarize_continuous(samples, target_scopes):
+    # Each run is within one exported capture. No inference across missing
+    # target roots or across capture epochs. An exact recovery closes a run.
+    ranks = {scope: i for i, scope in enumerate(target_scopes)}
+    runs = []
+    active = None
+    for s in samples:
+        rank = ranks.get(s["scope"])
+        if rank is None:
+            active = None
+            continue
+        identity = (s["epoch"], s["lifecycleEpoch"], s["bindingSerial"], s["thread"],
+                    s["node"], s["geometry"], s["morphData"])
+        if s["appliedExact"] and s["state"] == 2 and s["selected"] == s["passed"]:
+            if active is None or active["identity"] != identity or rank != active["lastRank"] + 1 or s["selected"] != active["lastSelected"] + 1:
+                active = {"identity": identity, "firstSelected": s["selected"], "lastSelected": s["selected"],
+                          "lastRank": rank, "applicationScopes": [], "weightBits": [],
+                          "recoveryScope": None, "budget": s["budget"]}
+                runs.append(active)
+            active["lastSelected"] = s["selected"]
+            active["lastRank"] = rank
+            active["applicationScopes"].append(s["scope"])
+            active["weightBits"].append(s["weightBits"])
+        elif (active is not None and s["recoveryExact"] and s["state"] == 3 and
+              active["identity"] == identity and rank == active["lastRank"] + 1 and
+              s["selected"] == active["lastSelected"] == s["passed"]):
+            active["recoveryScope"] = s["scope"]
+            active = None
+        else:
+            active = None
+    return [{"epoch": r["identity"][0], "applicationScopes": r["applicationScopes"],
+             "firstSelected": r["firstSelected"], "lastSelected": r["lastSelected"],
+             "applications": len(r["applicationScopes"]), "distinctEffectiveWeights": len(set(r["weightBits"])),
+             "recoveryScope": r["recoveryScope"], "budget": r["budget"],
+             "completeBudgetAndRecovery": r["firstSelected"] == 1 and r["lastSelected"] == r["budget"] and
+                len(r["applicationScopes"]) == r["budget"] and r["recoveryScope"] is not None,
+             "qualified": False} for r in runs]
 
 
 def load_rows(path: Path) -> tuple[dict[str, int], list[Row]]:
@@ -457,7 +497,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     duplicate_shapes: Counter[str] = Counter()
     duplicate_geometries: Counter[str] = Counter()
     for row in ordered:
-        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28):
+        if row.site in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
             continue
         if row.shape != "0":
             duplicate_shapes[row.shape] += 1
@@ -755,6 +795,36 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             "actualPackedHash": r.resource_argument if substituted else None,
             "appliedMismatchCount": int(r.shape), "appliedExact": applied_exact,
             "recoveryExact": recovered, "qualified": False})
+    session_children = defaultdict(list)
+    for row in ordered:
+        if row.enter and row.site == 29 and row.scope in complete_scope_ids:
+            session_children[row.parent_invocation].append(row)
+    sessions = []
+    for cw in controlled_witnesses:
+        batch_id = cw["batch"]
+        ss = session_children.get(batch_id, [])
+        cc = control_children[batch_id]
+        plans = [r for r in lifetime_children[batch_id] if r.site == 15]
+        bindings = [r for r in lifetime_children[batch_id] if r.site == 22]
+        if len(ss) != 1 or len(cc) != 1 or len(plans) != 1 or len(bindings) != 1:
+            continue
+        s, r, p, b = ss[0], cc[0], plans[0], bindings[0]
+        if (len(events[s.event_id]) != 2 or not all(getattr(s,k) == getattr(events[s.event_id][1],k) for k in fields) or
+            s.scope != r.scope or s.thread != r.thread or s.head_part != r.head_part or
+            s.geometry != r.geometry or s.morph_data != r.morph_data or s.node != r.node or
+            s.dispatch_geometry != r.dispatch_geometry or not r.sequence < s.sequence < p.sequence or
+            s.base != b.base or s.resource_argument != b.resource_argument or
+            not s.flag & 0x40 or not s.flag & 0x80 or s.count != 16 or
+            not 0 <= int(s.auxiliary) <= int(s.shape) <= s.count or (s.flag & 0x3F) > 5):
+            continue
+        sessions.append({"epoch": cw["epoch"], "scope": cw["scope"], "batch": batch_id,
+            "lifecycleEpoch": int(s.base), "bindingSerial": int(s.resource_argument),
+            "thread": s.thread, "node": s.node, "geometry": s.dispatch_geometry, "morphData": s.morph_data,
+            "selected": int(s.shape), "passed": int(s.auxiliary), "budget": s.count, "state": s.flag & 0x3F,
+            "weightBits": cw["weightBits"], "appliedExact": cw["appliedExact"], "recoveryExact": cw["recoveryExact"]})
+    target_scopes = list(dict.fromkeys(r.scope for r in ordered if r.enter and r.site == 16 and r.flag == 1
+                                       and r.scope in complete_scope_ids))
+    continuous_runs = summarize_continuous(sessions, target_scopes)
     reentrant_rows = sum(1 for row in ordered if row.nesting > 0)
     unknown_rows = sum(
         1 for row in ordered if "UNKNOWN" in (row.generation, row.buffer)
@@ -876,6 +946,8 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "ownedCommitWitnesses": owned_witnesses,
         "controlledCommitWitnesses": controlled_witnesses,
         "controlledAdmissionWitnesses": admission_witnesses,
+        "continuousSessionWitnesses": sessions,
+        "continuousRuns": continuous_runs,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,
              "faceNode": row.node, "shape": row.shape, "geometry": row.dispatch_geometry,

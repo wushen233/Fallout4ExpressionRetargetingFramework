@@ -152,10 +152,11 @@ namespace ferf::diagnostics
                 const bool admitted = g_capture.HasActiveFrame();
                 if (admitted) {
                     TraceEvent witness{.thread = GetCurrentThreadId()};
-                    if (retarget::BeginUpdate(node, witness)) {
+                    if (retarget::BeginUpdate(node, g_capture.ActiveFrameEpoch(), witness)) {
                         g_capture.Observe(witness, [] {});
                     }
                 }
+                if (!admitted) { retarget::OnUnobservedUpdate(node); }
                 g_update(node, flag);
                 if (admitted) { retarget::EndUpdate(); }
             });
@@ -271,7 +272,7 @@ namespace ferf::diagnostics
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
-                std::array<TraceEvent, 10> lifetime{};
+                std::array<TraceEvent, 11> lifetime{};
                 if (retarget::EndDispatch(witness, topology, comparison, lifetime)) {
                     g_capture.Observe(topology, [] {});
                     g_capture.Observe(comparison, [] {});

@@ -259,6 +259,7 @@ def main() -> None:
                 ("docs/FERF-03C-R7.md", "docs/FERF-03C-R7.md"),
                 ("docs/FERF-03C-R8.md", "docs/FERF-03C-R8.md"),
                 ("docs/FERF-03C-R8R1.md", "docs/FERF-03C-R8R1.md"),
+                ("docs/FERF-03C-R9.md", "docs/FERF-03C-R9.md"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
                 ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),
                 ("config/FERF.Shinano-Shadow.ini", "experiment-configs/FERF.Shinano-Shadow.ini"),

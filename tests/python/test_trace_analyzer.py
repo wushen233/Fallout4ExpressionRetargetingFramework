@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from analysis.trace_analyzer import analyze, load_rows, controlled_weight_evidence  # noqa: E402
+from analysis.trace_analyzer import analyze, load_rows, controlled_weight_evidence, summarize_continuous  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -316,3 +316,19 @@ def test_controlled_scaled_weight_bits(raw):
 @pytest.mark.parametrize("raw_bits", [0x7FC00000, 0x7F800000, 0xBF800000, 0x40000000, -1, 1 << 32])
 def test_controlled_invalid_weight_bits(raw_bits):
     assert not controlled_weight_evidence(raw_bits, 0, 0x3D4CCCCD, True)
+
+
+def test_continuous_run_budget_recovery_and_gaps():
+    def sample(i, recover=False):
+        return dict(epoch=1, scope=i, lifecycleEpoch=3, bindingSerial=1, thread=7,
+                    node="12", geometry="42", morphData="123", state=3 if recover else 2,
+                    selected=16 if recover else i, passed=16 if recover else i, budget=16,
+                    weightBits=i, appliedExact=not recover, recoveryExact=recover)
+    data = [sample(i) for i in range(1,17)] + [sample(17,True)]
+    result = summarize_continuous(data, list(range(1,18)))
+    assert len(result) == 1 and result[0]["completeBudgetAndRecovery"]
+    assert result[0]["distinctEffectiveWeights"] == 16
+    assert not any(r["completeBudgetAndRecovery"] for r in summarize_continuous(data[:6]+data[7:],list(range(1,18))))
+    changed = [dict(s,bindingSerial=2) if s["scope"] == 9 else s for s in data]
+    assert not any(r["completeBudgetAndRecovery"] for r in summarize_continuous(changed,list(range(1,18))))
+    assert not any(r["completeBudgetAndRecovery"] for r in summarize_continuous(data[:-1],list(range(1,18))))

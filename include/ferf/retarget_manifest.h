@@ -14,6 +14,8 @@ namespace ferf::diagnostics
         bool shadowReady = false;
         bool stickyWriteDisabled = false;
         bool controlledCommitArmed = false;
+        bool continuousCommitArmed = false;
+        std::uint32_t controlledBudget = 1, controlledSelected = 0;
         std::uint32_t controlledState = 0;
         std::uint64_t controlledPassed = 0, controlledFailed = 0, recoveryPassed = 0, recoveryFailed = 0;
         std::uint32_t stableUpdates = 0;
@@ -48,6 +50,9 @@ namespace ferf::diagnostics
             << "    \"writeEligible\": false,\n"
             << "    \"stickyWriteDisabled\": " << (s.stickyWriteDisabled ? "true" : "false") << ",\n"
             << "    \"controlledCommitArmed\": " << (s.controlledCommitArmed ? "true" : "false") << ",\n"
+            << "    \"continuousCommitArmed\": " << (s.continuousCommitArmed ? "true" : "false") << ",\n"
+            << "    \"controlledBudget\": " << s.controlledBudget << ",\n"
+            << "    \"controlledSelected\": " << s.controlledSelected << ",\n"
             << "    \"controlledState\": " << s.controlledState << ",\n"
             << "    \"controlledPassed\": " << s.controlledPassed << ",\n"
             << "    \"controlledFailed\": " << s.controlledFailed << ",\n"

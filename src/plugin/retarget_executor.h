@@ -20,6 +20,7 @@ namespace ferf::retarget
         bool enabled = false;
         bool write = false;
         bool controlledCommit = false;
+        bool continuousCommit = false;
         bool discovery = false;
         bool requireReset = true;
         std::uint32_t targetActorFormId = 0;
@@ -40,6 +41,7 @@ namespace ferf::retarget
         bool shadowReady = false;
         bool writeEligible = false;
         bool controlledCommitArmed = false;
+        bool continuousCommitArmed = false;
         std::string reason;
     };
 
@@ -49,7 +51,8 @@ namespace ferf::retarget
         std::uintptr_t a_moduleBase,
         runtime::EvaluatorBackend a_backend) noexcept;
 
-    bool BeginUpdate(void* a_node, diagnostics::TraceEvent& witness) noexcept;
+    bool BeginUpdate(void* a_node, std::uint64_t captureEpoch, diagnostics::TraceEvent& witness) noexcept;
+    void OnUnobservedUpdate(void* node) noexcept;
     void EndUpdate() noexcept;
     bool BeginPart(void* a_shape, diagnostics::TraceEvent& witness) noexcept;
     void EndPart(void* morphData) noexcept;
@@ -78,7 +81,7 @@ namespace ferf::retarget
         const float* a_weights,
         void* a_geometry) noexcept;
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 10>& lifetime) noexcept;
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 11>& lifetime) noexcept;
     void InvalidateBinding(bool loadBlocked) noexcept;
     [[nodiscard]] bool TryEvaluator(
         std::uint32_t a_count,
