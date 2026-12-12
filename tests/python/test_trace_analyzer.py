@@ -254,12 +254,14 @@ def test_owned_commit_wrong_domain_rejected(traces):
     assert analyze(rows, meta)["ownedCommitWitnesses"] == []
 
 
-def test_controlled_application_distinguished_from_native_exact(traces):
+@pytest.mark.parametrize('persistent', [False, True])
+def test_controlled_application_distinguished_from_native_exact(traces, persistent):
     meta, original = traces["events"]
     # Turn the positive fixture into a substituted packed result. Paired
     # records and all other domain/identity witnesses remain intact.
     batch = next(r.parent_invocation for r in original if r.site == 26 and r.flag & 128)
     evaluator = next(r.event_id for r in original if r.site == 10 and r.parent_invocation == batch)
+    effective = 0x3E000000 if persistent else 0x3CCCCCCD
     def edit(r):
         if r.event_id == batch and r.enter:
             return replace(r, indices="41", weights="0.5")
@@ -274,18 +276,24 @@ def test_controlled_application_distinguished_from_native_exact(traces):
         if r.site == 22:
             return replace(r, flag=127)
         if r.site == 15:
-            return replace(r, flag=207, auxiliary=str((2 << 32) | 0x3CCCCCCD))
+            return replace(r, flag=207, auxiliary=str((2 << 32) | effective))
         if r.site == 27:
-            return replace(r, flag=133, base="2002", resource_argument="2002", auxiliary=str(0x3CCCCCCD))
+            return replace(r, flag=133, base="2002", resource_argument="2002", auxiliary=str(effective))
         if r.site == 28:
-            return replace(r, shape="27", flag=1, base=str(0x3F000000), resource_argument=str(0x3CCCCCCD), auxiliary=str(0x3D4CCCCD))
+            return replace(r, shape="27", flag=2 if persistent else 1, base=str(0x3F000000), resource_argument=str(effective), auxiliary=str(0x3E800000 if persistent else 0x3D4CCCCD))
+        if r.site == 29 and persistent:
+            return replace(r, shape="1", auxiliary="1", flag=0xE2, count=0)
         return r
     rows = [edit(r) for r in original]
     result = analyze(rows, meta)
     assert result["controlledCommitWitnesses"][1]["appliedExact"]
     assert result["controlledCommitWitnesses"][1]["admissionGate"] == "ADMITTED"
     assert result["controlledCommitWitnesses"][1]["admissionEvidenceConsistent"]
-    bad_weight = [replace(r, base=str(0x3F800000)) if r.site == 28 and r.flag == 1 else r for r in rows]
+    if persistent:
+        sessions = result["persistentSessionWitnesses"]
+        assert len(sessions) == 1 and sessions[0]["appliedExact"] and sessions[0]["selected"] == 1
+        assert not result["continuousSessionWitnesses"]
+    bad_weight = [replace(r, base=str(0x3F800000)) if r.site == 28 and r.flag in (1, 2) else r for r in rows]
     assert not any(w["appliedExact"] for w in analyze(bad_weight, meta)["controlledCommitWitnesses"])
     assert not result["numericWitnesses"][1]["nativeNumericExact"]
     assert result["numericWitnesses"][1]["proxyExecuted"]
@@ -332,3 +340,15 @@ def test_continuous_run_budget_recovery_and_gaps():
     changed = [dict(s,bindingSerial=2) if s["scope"] == 9 else s for s in data]
     assert not any(r["completeBudgetAndRecovery"] for r in summarize_continuous(changed,list(range(1,18))))
     assert not any(r["completeBudgetAndRecovery"] for r in summarize_continuous(data[:-1],list(range(1,18))))
+
+
+@pytest.mark.parametrize("percent", [1, 5, 10, 25])
+def test_persistent_gain_evidence(percent):
+    import struct
+    bits = lambda v: struct.unpack("<I", struct.pack("<f", v))[0]
+    f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+    gain = f32(percent / 100)
+    raw = f32(0.75)
+    assert controlled_weight_evidence(bits(raw), bits(raw * gain), bits(gain), True, True)
+    assert not controlled_weight_evidence(bits(raw), bits(raw * gain), bits(gain), False, True)
+    assert not controlled_weight_evidence(bits(raw), bits(raw * 0.5), bits(0.5), True, True)

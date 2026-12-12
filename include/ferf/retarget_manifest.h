@@ -15,6 +15,9 @@ namespace ferf::diagnostics
         bool stickyWriteDisabled = false;
         bool controlledCommitArmed = false;
         bool continuousCommitArmed = false;
+        bool persistentCommitArmed = false;
+        std::uint32_t persistentGainPercent = 5;
+        std::uint64_t outsideCaptureApplied = 0, targetTimedUpdates = 0, targetUpdateTotalNs = 0, targetUpdateMaxNs = 0;
         std::uint32_t controlledBudget = 1, controlledSelected = 0;
         std::uint32_t controlledState = 0;
         std::uint64_t controlledPassed = 0, controlledFailed = 0, recoveryPassed = 0, recoveryFailed = 0;
@@ -51,6 +54,12 @@ namespace ferf::diagnostics
             << "    \"stickyWriteDisabled\": " << (s.stickyWriteDisabled ? "true" : "false") << ",\n"
             << "    \"controlledCommitArmed\": " << (s.controlledCommitArmed ? "true" : "false") << ",\n"
             << "    \"continuousCommitArmed\": " << (s.continuousCommitArmed ? "true" : "false") << ",\n"
+            << "    \"persistentCommitArmed\": " << (s.persistentCommitArmed ? "true" : "false") << ",\n"
+            << "    \"persistentGainPercent\": " << s.persistentGainPercent << ",\n"
+            << "    \"outsideCaptureApplied\": " << s.outsideCaptureApplied << ",\n"
+            << "    \"targetTimedUpdates\": " << s.targetTimedUpdates << ",\n"
+            << "    \"targetUpdateTotalNs\": " << s.targetUpdateTotalNs << ",\n"
+            << "    \"targetUpdateMaxNs\": " << s.targetUpdateMaxNs << ",\n"
             << "    \"controlledBudget\": " << s.controlledBudget << ",\n"
             << "    \"controlledSelected\": " << s.controlledSelected << ",\n"
             << "    \"controlledState\": " << s.controlledState << ",\n"

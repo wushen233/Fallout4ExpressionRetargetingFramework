@@ -99,14 +99,15 @@ namespace ferf::diagnostics
 
         void OnDynamicCopy(void* a_source, void* a_destination, std::uint32_t a_count, std::uint32_t a_stride) noexcept
         {
-            g_capture.Observe({.thread = GetCurrentThreadId(), .site = Site::RetargetDecode,
+            // Runtime basis observation must execute even without a trace frame.
+            TraceEvent entry{.thread = GetCurrentThreadId(), .site = Site::RetargetDecode,
                 .base = reinterpret_cast<std::uintptr_t>(a_source), .resourceArgument = a_stride,
-                .count = a_count}, [&] {
-                    g_dynamicCopy(a_source, a_destination, a_count, a_stride);
-                    retarget::OnDecoded(a_destination, a_count);
-                }, [&](TraceEvent& entry) {
-                    entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride, entry);
-                });
+                .count = a_count};
+            entry.flag = retarget::OnDynamicCopy(a_source, a_destination, a_count, a_stride, entry);
+            g_capture.Observe(entry, [&] {
+                g_dynamicCopy(a_source, a_destination, a_count, a_stride);
+                retarget::OnDecoded(a_destination, a_count);
+            });
         }
 
         void Snapshot(TraceEvent& event, const std::uint32_t* indices, const float* weights) noexcept
@@ -130,7 +131,7 @@ namespace ferf::diagnostics
                 .shape = reinterpret_cast<std::uintptr_t>(shape) };
             g_capture.Observe(event, [&] {
                 TraceEvent witness{.thread = GetCurrentThreadId()};
-                const bool described = g_capture.HasActiveFrame() && retarget::BeginPart(shape, witness);
+                const bool described = (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) && retarget::BeginPart(shape, witness);
                 result = g_resolveHeadPart(shape);
                 if (described) {
                     retarget::EndPart(result);
@@ -149,7 +150,7 @@ namespace ferf::diagnostics
             const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
                 .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
             g_capture.Observe(event, [&] {
-                const bool admitted = g_capture.HasActiveFrame();
+                const bool admitted = g_capture.HasActiveFrame() || retarget::NeedsRuntimeUpdate(node);
                 if (admitted) {
                     TraceEvent witness{.thread = GetCurrentThreadId()};
                     if (retarget::BeginUpdate(node, g_capture.ActiveFrameEpoch(), witness)) {
@@ -226,9 +227,9 @@ namespace ferf::diagnostics
         void ObserveNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature, Forward&& forward) noexcept
         {
             TraceEvent before{.thread = GetCurrentThreadId()};
-            const bool sampled = g_capture.HasActiveFrame() && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
+            const bool sampled = (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
             if (sampled) { g_capture.Observe(before, [] {}); }
-            const auto* selected = sampled && g_capture.HasActiveFrame() ? retarget::SelectControlledCommit(geometry, xyz) : xyz;
+            const auto* selected = sampled && (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) ? retarget::SelectControlledCommit(geometry, xyz) : xyz;
             forward(selected);
             if (sampled) {
                 TraceEvent after{.thread = GetCurrentThreadId()};

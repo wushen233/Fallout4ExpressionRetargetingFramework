@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cmath>
+#include <limits>
 
 namespace ferf
 {
@@ -12,10 +13,12 @@ namespace ferf
     inline constexpr float kControlledGain = 0.05F;
     // An experiment-only gain, not a clamp or a synthetic input. Invalid
     // input never produces a positive proxy. Native weights remain untouched.
-    [[nodiscard]] inline float ControlledWeight(float raw) noexcept
+    inline constexpr float kPersistentMaxGain = 0.25F;
+    [[nodiscard]] inline float ControlledWeight(float raw, float gain = kControlledGain) noexcept
     {
-        if (!std::isfinite(raw) || raw <= 0.0F || raw > 1.0F) { return 0.0F; }
-        return raw * kControlledGain;
+        if (!std::isfinite(raw) || raw <= 0.0F || raw > 1.0F || !std::isfinite(gain) ||
+            gain <= 0.0F || gain > kPersistentMaxGain) { return 0.0F; }
+        return raw * gain;
     }
 
     enum class ControlledGate : std::uint8_t {
@@ -27,16 +30,17 @@ namespace ferf
     };
 
     inline constexpr unsigned kContinuousBudget = 16;
-    // Serialized by bindingMutex. Fixed process-lifetime budget, terminal
-    // recovery/interruption never rearms it. No engine pointer is dereferenced here.
+    // Serialized by bindingMutex. Bounded modes never rearm. Persistent
+    // mode may rearm only after exact native recovery and fresh readiness.
+    // No engine pointer is dereferenced here.
     class ControlledCommitSession
     {
     public:
-        explicit ControlledCommitSession(bool continuous = false) noexcept :
-            _budget(continuous ? kContinuousBudget : 1) {}
+        explicit ControlledCommitSession(bool continuous = false, bool persistent = false) noexcept :
+            _budget(persistent ? 0 : continuous ? kContinuousBudget : 1), _persistent(persistent) {}
         [[nodiscard]] bool CanSelect() const noexcept
         {
-            return _selected < _budget &&
+            return (_persistent ? _selected < std::numeric_limits<unsigned>::max() : _selected < _budget) &&
                 (_state == ControlledState::Idle || _state == ControlledState::Applied);
         }
         bool Select(bool admitted) noexcept
@@ -58,6 +62,13 @@ namespace ferf
             _state = exact ? ControlledState::Recovered : ControlledState::Failed;
             return exact;
         }
+        // Only a verified native recovery can rearm the persistent mode.
+        bool Rearm(bool ready) noexcept
+        {
+            if (!_persistent || !ready || _state != ControlledState::Recovered) { return false; }
+            _state = ControlledState::Idle;
+            return true;
+        }
         void Interrupt() noexcept
         {
             if (_state == ControlledState::Selected || _state == ControlledState::Applied) {
@@ -70,5 +81,6 @@ namespace ferf
     private:
         ControlledState _state = ControlledState::Idle;
         unsigned _budget = 1, _selected = 0;
+        bool _persistent = false;
     };
 }

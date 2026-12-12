@@ -77,7 +77,7 @@ class Row:
     scope_size: int = 0
 
 
-def controlled_weight_evidence(raw_bits: int, effective_bits: int, gain_bits: int, scaled: bool) -> bool:
+def controlled_weight_evidence(raw_bits: int, effective_bits: int, gain_bits: int, scaled: bool, persistent: bool = False) -> bool:
     if any(not 0 <= v <= 0xFFFFFFFF for v in (raw_bits, effective_bits, gain_bits)):
         return False
     raw, effective, gain = (struct.unpack("<f", struct.pack("<I", v))[0]
@@ -85,7 +85,11 @@ def controlled_weight_evidence(raw_bits: int, effective_bits: int, gain_bits: in
     if not all(math.isfinite(v) for v in (raw, effective, gain)) or not 0 <= raw <= 1:
         return False
     expected_gain_bits = 0x3D4CCCCD if scaled else 0x3F800000
-    if gain_bits != expected_gain_bits:
+    if persistent:
+        allowed = {struct.unpack('<I', struct.pack('<f', p / 100))[0] for p in range(1, 26)}
+        if not scaled or gain_bits not in allowed:
+            return False
+    elif gain_bits != expected_gain_bits:
         return False
     expected = struct.unpack("<I", struct.pack("<f", raw * gain))[0]
     return expected == effective_bits and 0 <= effective <= gain
@@ -739,22 +743,26 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         admitted = False
         raw_bits = None
         effective_bits = int(r.auxiliary)
+        gain_limit = struct.unpack('<f', struct.pack('<I', 0x3D4CCCCD))[0]
+        persistent = False
         gate = "LEGACY_UNKNOWN"
         aa = admission_children.get(batch_id, [])
         if len(aa) == 1:
             a = aa[0]
             gate_id = int(a.shape)
             raw_bits = int(a.base)
-            scaled = a.flag == 1
+            scaled = a.flag in (1, 2)
+            persistent = a.flag == 2
             if (len(events[a.event_id]) == 2 and
                     all(getattr(a, key) == getattr(events[a.event_id][1], key) for key in fields) and
                     a.scope == r.scope and a.thread == r.thread and a.head_part == r.head_part and
                     a.geometry == r.geometry and a.morph_data == r.morph_data and
                     a.dispatch_geometry == r.dispatch_geometry and a.node == r.node and a.count == r.count and
-                    r.sequence < a.sequence < plan.sequence and a.flag in (0, 1) and
+                    r.sequence < a.sequence < plan.sequence and a.flag in (0, 1, 2) and
                     0 <= gate_id < len(gate_names) and int(a.resource_argument) == effective_bits and
-                    controlled_weight_evidence(raw_bits, effective_bits, int(a.auxiliary), scaled)):
+                    controlled_weight_evidence(raw_bits, effective_bits, int(a.auxiliary), scaled, persistent)):
                 gate = gate_names[gate_id]
+                gain_limit = struct.unpack('<f', struct.pack('<I', int(a.auxiliary)))[0]
                 admission_ok = True
                 if scaled:
                     try:
@@ -771,10 +779,10 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
                 admission_witnesses.append({
                     "batch": batch_id, "epoch": batch.capture_epoch, "gate": gate, "scaled": scaled,
                     "rawWeightBits": raw_bits, "effectiveWeightBits": effective_bits,
-                    "gainBits": int(a.auxiliary), "weightEvidenceConsistent": admission_ok,
+                    "gainBits": int(a.auxiliary), "persistent": persistent, "weightEvidenceConsistent": admission_ok,
                     "admittedReported": gate == "ADMITTED"})
         applied_exact = bool(status == 5 and substituted and associated and lock_ok and
-            0.0 < weight <= struct.unpack("<f", struct.pack("<I", 0x3D4CCCCD))[0] and
+            0.0 < weight <= gain_limit and
             (not admission_present or admitted) and summary_record["sourceState"] == 2 and
             num["floatStatus"] == "EXACT" and num["floatMismatchCount"] == 0 and
             num["nativeFloatExpectedHash"] == num["nativeFloatActualHash"] and
@@ -789,7 +797,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
             "headPart": batch.head_part, "geometry": batch.dispatch_geometry, "morphData": batch.morph_data,
             "status": control_status[status], "substitutedReported": substituted,
             "components": r.count, "weightBits": int(r.auxiliary),
-            "rawWeightBits": raw_bits, "admissionGate": gate,
+            "rawWeightBits": raw_bits, "admissionGate": gate, "persistent": persistent,
             "admissionEvidenceConsistent": admission_ok if admission_present else None,
             "expectedPackedHash": r.base if substituted else None,
             "actualPackedHash": r.resource_argument if substituted else None,
@@ -800,6 +808,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         if row.enter and row.site == 29 and row.scope in complete_scope_ids:
             session_children[row.parent_invocation].append(row)
     sessions = []
+    persistent_sessions = []
     for cw in controlled_witnesses:
         batch_id = cw["batch"]
         ss = session_children.get(batch_id, [])
@@ -809,18 +818,22 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         if len(ss) != 1 or len(cc) != 1 or len(plans) != 1 or len(bindings) != 1:
             continue
         s, r, p, b = ss[0], cc[0], plans[0], bindings[0]
+        persistent = bool(s.flag & 0x20)
+        limit = 0xFFFFFFFF if persistent else 16
+        state = s.flag & 0x1F if persistent else s.flag & 0x3F
         if (len(events[s.event_id]) != 2 or not all(getattr(s,k) == getattr(events[s.event_id][1],k) for k in fields) or
             s.scope != r.scope or s.thread != r.thread or s.head_part != r.head_part or
             s.geometry != r.geometry or s.morph_data != r.morph_data or s.node != r.node or
             s.dispatch_geometry != r.dispatch_geometry or not r.sequence < s.sequence < p.sequence or
             s.base != b.base or s.resource_argument != b.resource_argument or
-            not s.flag & 0x40 or not s.flag & 0x80 or s.count != 16 or
-            not 0 <= int(s.auxiliary) <= int(s.shape) <= s.count or (s.flag & 0x3F) > 5):
+            not s.flag & 0x40 or not s.flag & 0x80 or s.count != (0 if persistent else 16) or
+            persistent != cw['persistent'] or not 0 <= int(s.auxiliary) <= int(s.shape) <= limit or state > 5):
             continue
-        sessions.append({"epoch": cw["epoch"], "scope": cw["scope"], "batch": batch_id,
+        destination = persistent_sessions if persistent else sessions
+        destination.append({"epoch": cw["epoch"], "scope": cw["scope"], "batch": batch_id,
             "lifecycleEpoch": int(s.base), "bindingSerial": int(s.resource_argument),
             "thread": s.thread, "node": s.node, "geometry": s.dispatch_geometry, "morphData": s.morph_data,
-            "selected": int(s.shape), "passed": int(s.auxiliary), "budget": s.count, "state": s.flag & 0x3F,
+            "selected": int(s.shape), "passed": int(s.auxiliary), "budget": s.count, "state": state,
             "weightBits": cw["weightBits"], "appliedExact": cw["appliedExact"], "recoveryExact": cw["recoveryExact"]})
     target_scopes = list(dict.fromkeys(r.scope for r in ordered if r.enter and r.site == 16 and r.flag == 1
                                        and r.scope in complete_scope_ids))
@@ -947,6 +960,7 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
         "controlledCommitWitnesses": controlled_witnesses,
         "controlledAdmissionWitnesses": admission_witnesses,
         "continuousSessionWitnesses": sessions,
+        "persistentSessionWitnesses": persistent_sessions,
         "continuousRuns": continuous_runs,
         "retargetPlanWitnesses": [
             {"epoch": row.capture_epoch, "scope": row.scope, "headPart": row.head_part,

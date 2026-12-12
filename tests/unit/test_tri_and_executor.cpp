@@ -176,6 +176,18 @@ bool TestTriResourceAndExecutor()
     if (!repeatGap.Select(true) || !repeatGap.Finish(true)) { return false; }
     repeatGap.Interrupt();
     if (repeatGap.CanSelect() || repeatGap.Recover(true) || repeatGap.State() != ControlledState::Interrupted) { return false; }
+    ControlledCommitSession persistent(true,true);
+    if (persistent.Budget() != 0 || persistent.Rearm(true)) { return false; }
+    for (unsigned i = 0; i < 100; ++i) {
+        if (!persistent.Select(true) || !persistent.Finish(true)) { return false; }
+    }
+    if (persistent.Selected() != 100 || !persistent.Recover(true) || persistent.CanSelect() ||
+        persistent.Rearm(false) || !persistent.Rearm(true) || !persistent.Select(true) ||
+        !persistent.Finish(true) || persistent.Selected() != 101) { return false; }
+    persistent.Interrupt();
+    if (persistent.Rearm(true) || persistent.CanSelect() ||
+        ControlledWeight(1.0F,0.25F) != 0.25F || ControlledWeight(0.0F,0.25F) != 0.0F ||
+        ControlledWeight(1.0F,0.26F) != 0.0F) { return false; }
     ResourceChain chain{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
         .morphData=7,.nodeResource=8,.animation=9,.refs=2,.status=1};
     auto changedChain = chain;

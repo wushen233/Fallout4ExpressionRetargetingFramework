@@ -5,6 +5,7 @@
 #include "ferf/packed_basis.h"
 #include "ferf/numeric_oracle.h"
 #include <cfenv>
+#include <chrono>
 #include "ferf/packed_diff.h"
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
@@ -79,7 +80,9 @@ namespace ferf::retarget
             bool target = false;
             bool bindingObserved = false;
             bool controlledProcessed = false;
+            bool outsideApplied = false;
             std::uint64_t captureEpoch = 0;
+            std::chrono::steady_clock::time_point updateStart{};
             std::uint64_t lifecycleEpoch = 0;
             DeclaredPart declared;
             ResourceChain resolverChain;
@@ -165,6 +168,7 @@ namespace ferf::retarget
             ProxyEvalResult proxy;
             float rawProxyWeight = 0.0F;
             bool scaledExperiment = false;
+            float gain = 1.0F;
             std::uintptr_t proxyRecord = 0;
             ResolvedInputs resolved;
         };
@@ -204,6 +208,7 @@ namespace ferf::retarget
             std::uint64_t priorReadyEpoch = 0, applicationEpoch = 0;
             std::uint64_t priorReadyCapture = 0, applicationCapture = 0;
             std::atomic<std::uintptr_t> pendingNode{0};
+            std::atomic<std::uint64_t> outsideCaptureApplied{0}, targetTimedUpdates{0}, targetUpdateTotalNs{0}, targetUpdateMaxNs{0};
             std::uint32_t priorReadyThread = 0, applicationThread = 0;
             std::atomic<std::uint64_t> controlledPassed{0}, controlledFailed{0}, recoveryPassed{0}, recoveryFailed{0};
             std::mutex bindingMutex;
@@ -243,6 +248,8 @@ namespace ferf::retarget
                 priorReadyEpoch = applicationEpoch = 0;
                 priorReadyCapture = applicationCapture = 0;
                 pendingNode.store(0);
+                outsideCaptureApplied.store(0); targetTimedUpdates.store(0);
+                targetUpdateTotalNs.store(0); targetUpdateMaxNs.store(0);
                 priorReadyThread = applicationThread = 0;
                 controlledPassed.store(0); controlledFailed.store(0);
                 recoveryPassed.store(0); recoveryFailed.store(0);
@@ -826,6 +833,8 @@ namespace ferf::retarget
         config.write = GetPrivateProfileIntW(L"Retarget", L"EnableRetargetWrite", 0, path.c_str()) == 1;
         config.controlledCommit = GetPrivateProfileIntW(L"Retarget", L"EnableControlledCommitExperiment", 0, path.c_str()) == 1;
         config.continuousCommit = GetPrivateProfileIntW(L"Retarget", L"EnableContinuousCommitExperiment", 0, path.c_str()) == 1;
+        config.persistentCommit = GetPrivateProfileIntW(L"Retarget", L"EnablePersistentCommitExperiment", 0, path.c_str()) == 1;
+        config.persistentGainPercent = GetPrivateProfileIntW(L"Retarget", L"PersistentProxyGainPercent", 5, path.c_str());
         config.discovery = GetPrivateProfileIntW(L"Retarget", L"RetargetDiscovery", 0, path.c_str()) == 1;
         config.requireReset = GetPrivateProfileIntW(L"Retarget", L"RequireResetEachUpdate", 1, path.c_str()) == 1;
         config.targetShapeName = ReadProfileString(L"TargetShapeName", L"", path);
@@ -852,6 +861,11 @@ namespace ferf::retarget
         const auto stable = GetPrivateProfileIntW(
             L"Retarget", L"MinimumStableUpdates", 3, path.c_str());
         config.minimumStableUpdates = std::clamp<unsigned>(stable, 1, 100);
+        if (config.persistentCommit && (!config.continuousCommit || !config.controlledCommit || !config.write ||
+            config.persistentGainPercent < 1 || config.persistentGainPercent > 25)) {
+            config.valid = false;
+            config.reason = "persistent experiment requires three prior opt-ins and gain 1..25 percent";
+        }
         if (config.continuousCommit && (!config.controlledCommit || !config.write)) {
             config.valid = false;
             config.reason = "continuous experiment requires both controlled and write opt-ins";
@@ -980,15 +994,34 @@ namespace ferf::retarget
             _stricmp(hash.c_str(), "31956ffefd623152d2db500afa3115103c41eed7f3b6834ab374842334dacc0f") == 0 &&
             g_runtime.resourceLayoutVerified && a_backend == runtime::EvaluatorBackend::VerifiedCET;
         g_runtime.status.continuousCommitArmed = g_runtime.status.controlledCommitArmed && a_config.continuousCommit;
-        g_runtime.controlled = ControlledCommitSession(g_runtime.status.continuousCommitArmed);
-        g_runtime.status.reason = g_runtime.status.continuousCommitArmed ?
+        g_runtime.status.persistentCommitArmed = g_runtime.status.continuousCommitArmed && a_config.persistentCommit;
+        g_runtime.controlled = ControlledCommitSession(g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed);
+        // Require a successful PostLoadGame/NewGame notification before any
+        // persistent application. Listener failure leaves this gate closed.
+        if (g_runtime.status.persistentCommitArmed) { g_runtime.loadBlocked.store(true); }
+        g_runtime.status.reason = g_runtime.status.persistentCommitArmed ?
+            "R10 persistent experimental pilot armed; general write qualification false" :
+            g_runtime.status.continuousCommitArmed ?
             "R9 bounded repeated experiment armed; general write qualification false" :
             g_runtime.status.controlledCommitArmed ?
             "R8 isolated one-shot experiment armed; general write qualification false" :
             "shadow-only; controlled commit not armed";
-        REX::INFO("[FERF] controlledCommitArmed={} continuousCommitArmed={} processBudget={} weightLimit=0.05 experimentGain=0.05 featureOnly=true captureOnly=true",
-            g_runtime.status.controlledCommitArmed, g_runtime.status.continuousCommitArmed, g_runtime.controlled.Budget());
+        REX::INFO("[FERF] controlledCommitArmed={} continuousCommitArmed={} persistentCommitArmed={} processBudget={} gainPercent={} featureOnly=true captureOnly={}",
+            g_runtime.status.controlledCommitArmed, g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed,
+            g_runtime.controlled.Budget(), g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
+            !g_runtime.status.persistentCommitArmed);
         return g_runtime.status;
+    }
+
+    bool NeedsRuntimeUpdate(void* node) noexcept
+    {
+        if (!g_runtime.status.persistentCommitArmed) { return false; }
+        // Nesting must be accounted for even if the nested node is not ours.
+        if (t_updateDepth) { return true; }
+        if (!node || g_runtime.loadBlocked.load() || g_runtime.stickyWriteDisabled.load()) { return false; }
+        auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
+        auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
+        return ref && ref->GetFaceNodeSkinned() == node;
     }
 
     bool BeginUpdate(void* a_node, std::uint64_t captureEpoch, diagnostics::TraceEvent& witness) noexcept
@@ -999,6 +1032,7 @@ namespace ferf::retarget
         if (!g_runtime.status.configured) { return false; }
         t_update.active = true;
         t_update.captureEpoch = captureEpoch;
+        if (g_runtime.status.persistentCommitArmed) { t_update.updateStart = std::chrono::steady_clock::now(); }
         t_update.lifecycleEpoch = g_runtime.lifecycleEpoch.load();
         t_update.node = a_node;
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
@@ -1044,6 +1078,22 @@ namespace ferf::retarget
     void EndUpdate() noexcept
     {
         if (--t_updateDepth != 0) { return; }
+        if (g_runtime.status.persistentCommitArmed && t_update.target) {
+            const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t_update.updateStart).count());
+            g_runtime.targetTimedUpdates.fetch_add(1);
+            g_runtime.targetUpdateTotalNs.fetch_add(ns);
+            auto maximum = g_runtime.targetUpdateMaxNs.load();
+            while (ns > maximum && !g_runtime.targetUpdateMaxNs.compare_exchange_weak(maximum, ns)) {}
+            if (t_update.outsideApplied) {
+                const auto count = g_runtime.outsideCaptureApplied.load();
+                if (count == 1 || count % 256 == 0) {
+                    REX::INFO("[FERF] persistent runtime appliedOutsideCapture={} selected={} verified={} recovery={} targetTimedUpdates={} totalNs={} maxNs={}",
+                        count, g_runtime.mergedExecutions.load(), g_runtime.controlledPassed.load(), g_runtime.recoveryPassed.load(),
+                        g_runtime.targetTimedUpdates.load(), g_runtime.targetUpdateTotalNs.load(), g_runtime.targetUpdateMaxNs.load());
+                }
+            }
+        }
         if (t_update.target && (!t_update.bindingObserved || t_update.targetAmbiguous)) {
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
             if (lock && t_update.lifecycleEpoch == g_runtime.lifecycleEpoch.load()) {
@@ -1439,7 +1489,7 @@ namespace ferf::retarget
         // First failing gate, in deterministic order; no relaxation.
         if (t_updateDepth != 1 || !t_dispatch.active || !t_dispatch.target || !t_update.target ||
             t_update.targetAmbiguous || t_update.targetCandidates != 1 || t_update.actor != 0x14 ||
-            t_update.bindingObserved || !t_update.captureEpoch ||
+            t_update.bindingObserved || (!t_update.captureEpoch && !g_runtime.status.persistentCommitArmed) ||
             t_update.currentShape != geometry || t_update.resolvedMorphData != t_dispatch.morphData) {
             return reject(ControlledGate::Target);
         }
@@ -1462,8 +1512,8 @@ namespace ferf::retarget
         if (!t_dispatch.topologyMatch) { return reject(ControlledGate::Topology); }
         if (t_dispatch.proxy.state != ProxyInputState::Positive || !t_dispatch.scaledExperiment ||
             !std::isfinite(t_dispatch.proxy.weight) || t_dispatch.proxy.weight <= 0.0F ||
-            t_dispatch.proxy.weight > kControlledGain ||
-            t_dispatch.proxy.weight != ControlledWeight(t_dispatch.rawProxyWeight)) {
+            t_dispatch.proxy.weight > t_dispatch.gain ||
+            t_dispatch.proxy.weight != ControlledWeight(t_dispatch.rawProxyWeight, t_dispatch.gain)) {
             return reject(ControlledGate::Weight);
         }
         if (reinterpret_cast<std::uintptr_t>(xyz) != n.temporary ||
@@ -1499,9 +1549,9 @@ namespace ferf::retarget
         if (epoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load() ||
             g_runtime.stickyWriteDisabled.load() || g_runtime.priorReadyEpoch != epoch ||
             g_runtime.priorReadyThread != owner || g_runtime.priorReadyToken != token ||
-            (g_runtime.status.continuousCommitArmed && (g_runtime.priorReadyCapture != t_update.captureEpoch ||
+            (g_runtime.status.continuousCommitArmed && (( !g_runtime.status.persistentCommitArmed && g_runtime.priorReadyCapture != t_update.captureEpoch) ||
                 (g_runtime.controlled.State() == ControlledState::Applied &&
-                    (g_runtime.applicationCapture != t_update.captureEpoch || g_runtime.applicationEpoch != epoch ||
+                    ((!g_runtime.status.persistentCommitArmed && g_runtime.applicationCapture != t_update.captureEpoch) || g_runtime.applicationEpoch != epoch ||
                      g_runtime.applicationToken != token || g_runtime.applicationThread != owner)))) ||
             !g_runtime.binding.Matches(epoch, token, g_runtime.config.minimumStableUpdates)) {
             n.controlled = ControlledResult::Warmup; return reject(ControlledGate::PriorBinding);
@@ -1656,8 +1706,10 @@ namespace ferf::retarget
             t_dispatch.sourceWeights, t_dispatch.sourcePresent);
         t_dispatch.rawProxyWeight = t_dispatch.proxy.weight;
         t_dispatch.scaledExperiment = g_runtime.status.controlledCommitArmed;
+        t_dispatch.gain = !t_dispatch.scaledExperiment ? 1.0F : g_runtime.status.persistentCommitArmed ?
+            static_cast<float>(g_runtime.config.persistentGainPercent) / 100.0F : kControlledGain;
         if (t_dispatch.scaledExperiment && t_dispatch.proxy.state == ProxyInputState::Positive) {
-            t_dispatch.proxy.weight = ControlledWeight(t_dispatch.rawProxyWeight);
+            t_dispatch.proxy.weight = ControlledWeight(t_dispatch.rawProxyWeight, t_dispatch.gain);
             // Underflow must not manufacture positive weight or a candidate.
             if (t_dispatch.proxy.weight == 0.0F) { t_dispatch.proxy.state = ProxyInputState::ExplicitZero; }
         }
@@ -1857,19 +1909,24 @@ namespace ferf::retarget
                 const auto token = CurrentBindingToken();
                 t_update.controlledProcessed = true;
                 const bool same = epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
-                    (!g_runtime.status.continuousCommitArmed || g_runtime.applicationCapture == t_update.captureEpoch) &&
+                    (!g_runtime.status.continuousCommitArmed || g_runtime.status.persistentCommitArmed || g_runtime.applicationCapture == t_update.captureEpoch) &&
                     epoch == g_runtime.applicationEpoch && token == g_runtime.applicationToken &&
                     GetCurrentThreadId() == g_runtime.applicationThread;
                 const bool common = epochCurrent && chainConsistent && anchorConsistent && backendMatch &&
                     t_dispatch.bindingStable && t_dispatch.topologyMatch && t_update.resetEntered &&
                     t_update.commitReturned && t_update.basisValid && t_dispatch.decodeBasis == 1 &&
                     t_dispatch.evaluatorEntries == 1 && n.commits == 1;
+                const bool wasRecovered = g_runtime.controlled.State() == ControlledState::Recovered;
                 bool appliedVerified = false;
                 if (n.substituted) {
                     const bool passed = same && common && n.controlled == ControlledResult::AppliedExact &&
                         !g_runtime.stickyWriteDisabled.load();
                     if (g_runtime.controlled.Finish(passed)) {
                         g_runtime.controlledPassed.fetch_add(1);
+                        if (g_runtime.status.persistentCommitArmed && !t_update.captureEpoch) {
+                            g_runtime.outsideCaptureApplied.fetch_add(1);
+                            t_update.outsideApplied = true;
+                        }
                         appliedVerified = true;
                     }
                     else {
@@ -1888,6 +1945,10 @@ namespace ferf::retarget
                         g_runtime.stickyWriteDisabled.store(true);
                     }
                 }
+                // A clean native fallback is recoverable. Only a new positive
+                // fully verified shadow candidate may rearm a recovered pilot.
+                if (g_runtime.status.persistentCommitArmed && wasRecovered && ownedReady && !n.substituted &&
+                    !g_runtime.stickyWriteDisabled.load()) { g_runtime.controlled.Rearm(true); }
                 if (((ownedReady && !n.substituted) || (g_runtime.status.continuousCommitArmed && appliedVerified)) &&
                     !g_runtime.stickyWriteDisabled.load()) {
                     g_runtime.priorReadyEpoch = epoch;
@@ -2017,11 +2078,11 @@ namespace ferf::retarget
         admission.morphData = binding.morphData;
         admission.base = std::bit_cast<std::uint32_t>(t_dispatch.rawProxyWeight);
         admission.resourceArgument = std::bit_cast<std::uint32_t>(t_dispatch.proxy.weight);
-        admission.auxiliary = t_dispatch.scaledExperiment ? std::bit_cast<std::uint32_t>(kControlledGain) : std::bit_cast<std::uint32_t>(1.0F);
+        admission.auxiliary = std::bit_cast<std::uint32_t>(t_dispatch.gain);
         admission.node = binding.node;
         admission.dispatchGeometry = binding.dispatchGeometry;
         admission.count = n.components;
-        admission.flag = t_dispatch.scaledExperiment ? 1 : 0;
+        admission.flag = g_runtime.status.persistentCommitArmed ? 2 : t_dispatch.scaledExperiment ? 1 : 0;
         auto& session = lifetime[10];
         session.site = diagnostics::Site::ContinuousSession;
         session.shape = n.sessionSelected;
@@ -2034,7 +2095,8 @@ namespace ferf::retarget
         session.dispatchGeometry = binding.dispatchGeometry;
         session.count = n.sessionBudget;
         session.flag = static_cast<std::uint8_t>(n.sessionState) |
-            (n.sessionSampled ? 0x40 : 0) | (g_runtime.status.continuousCommitArmed ? 0x80 : 0);
+            (n.sessionSampled ? 0x40 : 0) | (g_runtime.status.continuousCommitArmed ? 0x80 : 0) |
+            (g_runtime.status.persistentCommitArmed ? 0x20 : 0);
         witness.site = diagnostics::Site::RetargetPlan;
         witness.shape = reinterpret_cast<std::uintptr_t>(t_update.currentShape);
         witness.node = reinterpret_cast<std::uintptr_t>(t_update.node);
@@ -2088,6 +2150,12 @@ namespace ferf::retarget
             .stickyWriteDisabled = g_runtime.stickyWriteDisabled.load(),
             .controlledCommitArmed = g_runtime.status.controlledCommitArmed,
             .continuousCommitArmed = g_runtime.status.continuousCommitArmed,
+            .persistentCommitArmed = g_runtime.status.persistentCommitArmed,
+            .persistentGainPercent = g_runtime.config.persistentGainPercent,
+            .outsideCaptureApplied = g_runtime.outsideCaptureApplied.load(),
+            .targetTimedUpdates = g_runtime.targetTimedUpdates.load(),
+            .targetUpdateTotalNs = g_runtime.targetUpdateTotalNs.load(),
+            .targetUpdateMaxNs = g_runtime.targetUpdateMaxNs.load(),
             .controlledBudget = g_runtime.controlled.Budget(),
             .controlledSelected = g_runtime.controlled.Selected(),
             .controlledState = static_cast<std::uint32_t>(g_runtime.controlled.State()),

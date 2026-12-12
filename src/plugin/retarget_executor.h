@@ -21,6 +21,8 @@ namespace ferf::retarget
         bool write = false;
         bool controlledCommit = false;
         bool continuousCommit = false;
+        bool persistentCommit = false;
+        unsigned persistentGainPercent = 5;
         bool discovery = false;
         bool requireReset = true;
         std::uint32_t targetActorFormId = 0;
@@ -42,6 +44,7 @@ namespace ferf::retarget
         bool writeEligible = false;
         bool controlledCommitArmed = false;
         bool continuousCommitArmed = false;
+        bool persistentCommitArmed = false;
         std::string reason;
     };
 
@@ -51,6 +54,7 @@ namespace ferf::retarget
         std::uintptr_t a_moduleBase,
         runtime::EvaluatorBackend a_backend) noexcept;
 
+    bool NeedsRuntimeUpdate(void* node) noexcept;
     bool BeginUpdate(void* a_node, std::uint64_t captureEpoch, diagnostics::TraceEvent& witness) noexcept;
     void OnUnobservedUpdate(void* node) noexcept;
     void EndUpdate() noexcept;
