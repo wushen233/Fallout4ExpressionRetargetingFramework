@@ -1,405 +1,292 @@
 #include "pch.h"
-
 #include "diagnostics.h"
 
-#include <algorithm>
-#include <cctype>
+#include "ferf/version.h"
+#include "observers.h"
+#include "retarget_executor.h"
+
+#include <memory>
+#include <cwchar>
+#include <sstream>
+#include <shellapi.h>
+#include <shlobj.h>
 
 namespace ferf::diagnostics
 {
     namespace
     {
-        constexpr std::string_view kConfigPath = "Data/F4SE/Plugins/FERF/FERF.ini";
-        constexpr std::size_t kHookSize = 5;
-        constexpr std::size_t kTrampolineSize = 14;
+        Config g_config;
+        unsigned g_siteMask = 0;
+        std::mutex g_lifecycle;
+        bool g_capturing = false;
+        std::unique_ptr<hook::Transaction> g_transaction;
 
-        struct HookSite
+        [[nodiscard]] std::filesystem::path TraceDirectory()
         {
-            std::uintptr_t callSite = 0;
-            std::uintptr_t trampoline = 0;
-            std::array<std::uint8_t, kHookSize> original{};
-            bool patched = false;
-        };
-
-        DispatchStats g_stats;
-        HookSite g_batch;
-        HookSite g_single;
-        std::atomic_bool g_installed{ false };
-
-        using ApplyMorphsFn = void (*)(void*, std::uint32_t, std::uint32_t*, float*, RE::BSTriShape*);
-        ApplyMorphsFn g_applyMorphs = nullptr;
-
-        [[nodiscard]] std::string Trim(std::string a_value)
-        {
-            const auto isSpace = [](unsigned char c) { return std::isspace(c) != 0; };
-            while (!a_value.empty() && isSpace(static_cast<unsigned char>(a_value.front()))) {
-                a_value.erase(a_value.begin());
+            PWSTR raw = nullptr;
+            if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &raw))) {
+                return {};
             }
-            while (!a_value.empty() && isSpace(static_cast<unsigned char>(a_value.back()))) {
-                a_value.pop_back();
-            }
-            return a_value;
+            std::filesystem::path result(raw);
+            CoTaskMemFree(raw);
+            result /= "My Games";
+            result /= std::string(F4SE::GetSaveFolderName());
+            result /= "F4SE";
+            return result;
         }
 
-        [[nodiscard]] bool ParseBool(std::string a_value)
+        void OnMessage(F4SE::MessagingInterface::Message* a_message)
         {
-            std::ranges::transform(a_value, a_value.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            return a_value == "1" || a_value == "true" || a_value == "yes" || a_value == "on";
-        }
-
-        [[nodiscard]] bool AllocateNear(
-            std::uintptr_t a_target,
-            std::uintptr_t& a_trampoline,
-            std::string& a_reason)
-        {
-            SYSTEM_INFO info{};
-            GetSystemInfo(&info);
-            const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
-            const auto base = a_target & ~(granularity - 1);
-            constexpr std::uintptr_t kMaxDistance = 0x7FFF0000;
-
-            for (std::uintptr_t delta = 0x10000000; delta <= 0x70000000; delta += 0x10000000) {
-                for (const auto direction : { 1, -1 }) {
-                    const auto candidate = direction > 0
-                        ? base + delta
-                        : (base > delta ? base - delta : 0);
-                    if (candidate == 0) {
-                        continue;
-                    }
-                    const auto aligned = candidate & ~(granularity - 1);
-                    auto* memory = static_cast<std::uint8_t*>(VirtualAlloc(
-                        reinterpret_cast<void*>(aligned),
-                        kTrampolineSize,
-                        MEM_RESERVE | MEM_COMMIT,
-                        PAGE_EXECUTE_READWRITE));
-                    if (!memory) {
-                        continue;
-                    }
-                    const auto address = reinterpret_cast<std::uintptr_t>(memory);
-                    const auto distance = address > a_target ? address - a_target : a_target - address;
-                    if (distance <= kMaxDistance) {
-                        a_trampoline = address;
-                        return true;
-                    }
-                    VirtualFree(memory, 0, MEM_RELEASE);
-                }
-            }
-            a_reason = "no executable trampoline allocation within rel32 range";
-            return false;
-        }
-
-        [[nodiscard]] bool WriteTrampoline(std::uintptr_t a_trampoline, void* a_detour, std::string& a_reason)
-        {
-            std::array<std::uint8_t, kTrampolineSize> code{};
-            code[0] = 0xFF;
-            code[1] = 0x25;
-            code[2] = 0x00;
-            code[3] = 0x00;
-            code[4] = 0x00;
-            code[5] = 0x00;
-            const auto target = reinterpret_cast<std::uint64_t>(a_detour);
-            std::memcpy(code.data() + 6, &target, sizeof(target));
-            std::memcpy(reinterpret_cast<void*>(a_trampoline), code.data(), code.size());
-            FlushInstructionCache(
-                GetCurrentProcess(),
-                reinterpret_cast<const void*>(a_trampoline),
-                code.size());
-            if (std::memcmp(reinterpret_cast<const void*>(a_trampoline), code.data(), code.size()) != 0) {
-                a_reason = "trampoline write verification failed";
-                return false;
-            }
-            DWORD oldProtect = 0;
-            if (!VirtualProtect(
-                    reinterpret_cast<void*>(a_trampoline),
-                    kTrampolineSize,
-                    PAGE_EXECUTE_READ,
-                    &oldProtect)) {
-                a_reason = "trampoline could not be made read-execute";
-                return false;
-            }
-            return true;
-        }
-
-        [[nodiscard]] bool RestoreCall(HookSite& a_site);
-
-        [[nodiscard]] bool PatchCall(
-            std::uintptr_t a_callSite,
-            std::uintptr_t a_trampoline,
-            std::uintptr_t a_expectedTarget,
-            HookSite& a_site,
-            std::string& a_reason)
-        {
-            std::memcpy(a_site.original.data(), reinterpret_cast<const void*>(a_callSite), kHookSize);
-            if (a_site.original[0] != 0xE8) {
-                a_reason = "CALL site no longer starts with E8";
-                return false;
-            }
-            std::int32_t originalDisplacement = 0;
-            std::memcpy(&originalDisplacement, a_site.original.data() + 1, sizeof(originalDisplacement));
-            const auto originalTarget =
-                a_callSite + kHookSize + static_cast<std::intptr_t>(originalDisplacement);
-            if (originalTarget != a_expectedTarget) {
-                a_reason = "CALL target changed after image verification";
-                return false;
-            }
-
-            const auto displacement =
-                static_cast<std::int64_t>(a_trampoline) -
-                static_cast<std::int64_t>(a_callSite + kHookSize);
-            if (displacement < std::numeric_limits<std::int32_t>::min() ||
-                displacement > std::numeric_limits<std::int32_t>::max()) {
-                a_reason = "trampoline is outside rel32 range";
-                return false;
-            }
-
-            std::array<std::uint8_t, kHookSize> patch{};
-            patch[0] = 0xE8;
-            const auto rel = static_cast<std::int32_t>(displacement);
-            std::memcpy(patch.data() + 1, &rel, sizeof(rel));
-
-            a_site.callSite = a_callSite;
-            a_site.trampoline = a_trampoline;
-
-            DWORD oldProtect = 0;
-            if (!VirtualProtect(
-                    reinterpret_cast<void*>(a_callSite),
-                    kHookSize,
-                    PAGE_EXECUTE_READWRITE,
-                    &oldProtect)) {
-                a_reason = "VirtualProtect failed for CALL site";
-                return false;
-            }
-            std::memcpy(reinterpret_cast<void*>(a_callSite), patch.data(), patch.size());
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(a_callSite), kHookSize);
-            a_site.patched = true;
-            const auto patched =
-                std::memcmp(reinterpret_cast<const void*>(a_callSite), patch.data(), patch.size()) == 0;
-            DWORD ignored = 0;
-            VirtualProtect(reinterpret_cast<void*>(a_callSite), kHookSize, oldProtect, &ignored);
-            if (!patched) {
-                a_reason = "CALL patch verification failed";
-                if (!RestoreCall(a_site)) {
-                    a_reason += "; failed to restore the CALL site";
-                }
-                return false;
-            }
-            return true;
-        }
-
-        [[nodiscard]] bool RestoreCall(HookSite& a_site)
-        {
-            if (!a_site.patched) {
-                return true;
-            }
-            DWORD oldProtect = 0;
-            if (!VirtualProtect(
-                    reinterpret_cast<void*>(a_site.callSite),
-                    kHookSize,
-                    PAGE_EXECUTE_READWRITE,
-                    &oldProtect)) {
-                return false;
-            }
-            std::memcpy(
-                reinterpret_cast<void*>(a_site.callSite),
-                a_site.original.data(),
-                a_site.original.size());
-            FlushInstructionCache(
-                GetCurrentProcess(),
-                reinterpret_cast<const void*>(a_site.callSite),
-                kHookSize);
-            const auto restored =
-                std::memcmp(
-                    reinterpret_cast<const void*>(a_site.callSite),
-                    a_site.original.data(),
-                    a_site.original.size()) == 0;
-            DWORD ignored = 0;
-            if (!VirtualProtect(
-                    reinterpret_cast<void*>(a_site.callSite),
-                    kHookSize,
-                    oldProtect,
-                    &ignored)) {
-                // The instruction bytes are restored; use a safe executable
-                // fallback if the original protection cannot be re-applied.
-                VirtualProtect(
-                    reinterpret_cast<void*>(a_site.callSite),
-                    kHookSize,
-                    PAGE_EXECUTE_READ,
-                    &ignored);
-            }
-            a_site.patched = !restored;
-            return restored;
-        }
-
-        void OnDispatch(
-            void* a_morphData,
-            std::uint32_t a_count,
-            std::uint32_t* a_indices,
-            float* a_weights,
-            RE::BSTriShape* a_geometry) noexcept
-        {
-            g_stats.calls.fetch_add(1, std::memory_order_relaxed);
-            g_stats.lastCount.store(a_count, std::memory_order_relaxed);
-            auto minimum = g_stats.minCount.load(std::memory_order_relaxed);
-            while (a_count < minimum &&
-                   !g_stats.minCount.compare_exchange_weak(
-                       minimum,
-                       a_count,
-                       std::memory_order_relaxed)) {
-            }
-            auto maximum = g_stats.maxCount.load(std::memory_order_relaxed);
-            while (a_count > maximum &&
-                   !g_stats.maxCount.compare_exchange_weak(
-                       maximum,
-                       a_count,
-                       std::memory_order_relaxed)) {
-            }
-
-            if (g_applyMorphs) {
-                g_applyMorphs(a_morphData, a_count, a_indices, a_weights, a_geometry);
-            }
-        }
-
-        void OnF4SEMessage(F4SE::MessagingInterface::Message* a_message)
-        {
-            if (!a_message) {
+            const std::lock_guard lock(g_lifecycle);
+            if (!a_message || g_siteMask == 0) {
                 return;
             }
-            if (a_message->type == F4SE::MessagingInterface::kPostLoadGame) {
-                LogDispatchSummary("post-load-game");
+            const auto type = a_message->type;
+            if (type == F4SE::MessagingInterface::kPreLoadGame ||
+                type == F4SE::MessagingInterface::kPreSaveGame) {
+                if (g_capturing) {
+                    GetCapture().Stop();
+                    g_capturing = false;
+                    (void)ExportTrace();
+                }
+                if (type == F4SE::MessagingInterface::kPreLoadGame) { retarget::InvalidateBinding(true); }
+                return;
+            }
+            if (type == F4SE::MessagingInterface::kPostLoadGame) {
+                retarget::InvalidateBinding(!(a_message->dataLen == 1 && a_message->data));
+            } else if (type == F4SE::MessagingInterface::kNewGame) {
+                retarget::InvalidateBinding(false);
+            }
+            const bool loaded = type == F4SE::MessagingInterface::kPostLoadGame &&
+                g_config.captureOnLoad && a_message->dataLen == 1 && a_message->data;
+            const bool saved = type == F4SE::MessagingInterface::kPostSaveGame && g_config.captureOnSave;
+            if ((loaded || saved) && g_config.enableCapture && !g_capturing) {
+                const auto policy = LoadConfig();
+                if (!policy.valid) {
+                    REX::ERROR("[FERF] invalid CaptureGeometry; capture skipped");
+                    return;
+                }
+                g_config.captureDurationMs = policy.captureDurationMs;
+                g_config.captureGeometry = policy.captureGeometry;
+                GetCapture().Start({std::chrono::milliseconds(g_config.captureDurationMs), g_config.captureGeometry});
+                g_capturing = true;
+                REX::INFO("[FERF] runtime capture started");
             }
         }
     }
 
-    Config LoadConfig()
+    Config LoadConfig(bool logSource)
     {
-        Config config;
-        std::ifstream input{ std::filesystem::path(kConfigPath) };
-        if (!input) {
-            return config;
+        std::error_code error;
+        const auto path = std::filesystem::absolute(L"Data/F4SE/Plugins/FERF/FERF.ini", error);
+        if (error) {
+            if (logSource) {
+                REX::ERROR("[FERF] cannot resolve FERF.ini absolute path: {}", error.message());
+            }
+            return {};
         }
-
-        std::string section;
-        std::string line;
-        while (std::getline(input, line)) {
-            line = Trim(line);
-            if (line.empty() || line.front() == ';' || line.front() == '#') {
-                continue;
+        if (logSource) {
+            const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, nullptr);
+            const auto openError = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+            REX::INFO("[FERF] INI requestedPath={}", path.string());
+            if (file == INVALID_HANDLE_VALUE) {
+                REX::WARN("[FERF] INI file open failed win32={}", openError);
+            } else {
+                std::array<wchar_t, 32768> resolved{};
+                const auto length = GetFinalPathNameByHandleW(file, resolved.data(),
+                    static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (length && length < resolved.size()) {
+                    REX::INFO("[FERF] INI openedPath={}", std::filesystem::path(resolved.data()).string());
+                } else {
+                    REX::WARN("[FERF] INI backing path unavailable win32={}", GetLastError());
+                }
+                CloseHandle(file);
             }
-            if (line.front() == '[' && line.back() == ']') {
-                section = line.substr(1, line.size() - 2);
-                continue;
-            }
-            const auto separator = line.find('=');
-            if (separator == std::string::npos) {
-                continue;
-            }
-            const auto key = Trim(line.substr(0, separator));
-            const auto value = Trim(line.substr(separator + 1));
-            if (section == "Diagnostics" && key == "EnableDispatcherHook") {
-                config.enableDispatcherHook = ParseBool(value);
-            }
+        }
+        wchar_t geometry[32]{};
+        const auto length = GetPrivateProfileStringW(L"Diagnostics", L"CaptureGeometry", L"0",
+            geometry, std::size(geometry), path.c_str());
+        wchar_t* end = nullptr;
+        errno = 0;
+        const auto token = std::wcstoull(geometry, &end, 0);
+        const bool valid = length < std::size(geometry) - 1 && geometry[0] != L'-' &&
+            end != geometry && *end == L'\0' && errno == 0;
+        const Config config{
+            GetPrivateProfileIntW(L"Diagnostics", L"EnableDispatcherHook", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"EnableResetObserver", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"EnableCapture", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"CaptureWeights", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnLoad", 1, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"CaptureOnSave", 0, path.c_str()) == 1,
+            std::clamp(GetPrivateProfileIntW(L"Diagnostics", L"CaptureDurationMs", 500, path.c_str()), 1u, 5000u),
+            token,
+            GetPrivateProfileIntW(L"Diagnostics", L"QualifyResource", 0, path.c_str()) == 1,
+            GetPrivateProfileIntW(L"Diagnostics", L"AllowVerifiedCET", 0, path.c_str()) == 1,
+            valid
+        };
+        if (logSource) {
+            REX::INFO("[FERF] INI effective EnableDispatcherHook={} EnableResetObserver={} "
+                "EnableCapture={} CaptureWeights={} QualifyResource={} CaptureDurationMs={} "
+                "CaptureGeometry=0x{:X} CaptureGeometryValid={} CaptureOnSave={} CaptureOnLoad={} AllowVerifiedCET={}",
+                config.enableDispatcherHook, config.enableResetObserver, config.enableCapture,
+                config.captureWeights, config.qualifyResource, config.captureDurationMs,
+                config.captureGeometry, config.valid, config.captureOnSave, config.captureOnLoad, config.allowVerifiedCET);
         }
         return config;
     }
 
-    const DispatchStats& GetDispatchStats() noexcept
-    {
-        return g_stats;
-    }
-
-    bool InstallDispatcherHooks(
+    bool InstallObservers(
         const runtime::Profile& a_profile,
         std::uintptr_t a_moduleBase,
+        const Config& a_config,
         std::string& a_reason)
     {
-        if (a_profile.kind == runtime::Kind::Unsupported) {
-            a_reason = "unsupported runtime";
+        if (!a_config.enableDispatcherHook && !a_config.enableResetObserver) {
+            return true;
+        }
+        if (g_transaction) {
+            a_reason = "observer transaction already initialized";
             return false;
         }
 
-        // F4SE loads plugins before the render loop. The sites are re-read and
-        // byte-verified immediately before each write; threads are not
-        // suspended, so this remains a plugin-load-time operation.
-        const auto batchSite = a_moduleBase + a_profile.batchCallRva;
-        const auto singleSite = a_moduleBase + a_profile.singleCallRva;
-        std::uintptr_t batchTrampoline = 0;
-        std::uintptr_t singleTrampoline = 0;
-        if (!AllocateNear(batchSite, batchTrampoline, a_reason) ||
-            !AllocateNear(singleSite, singleTrampoline, a_reason)) {
-            if (batchTrampoline != 0) {
-                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            }
-            if (singleTrampoline != 0) {
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            }
+        ConfigureNativeSnapshots(a_config.captureWeights);
+        InstallObserverPointers(a_moduleBase, a_profile);
+        const auto sites = ObserverSites(
+            a_moduleBase,
+            a_profile,
+            a_config.enableDispatcherHook,
+            a_config.enableResetObserver,
+            a_config.qualifyResource,
+            retarget::GetStatus().configured);
+        auto transaction = std::make_unique<hook::Transaction>(sites);
+        const auto status = transaction->Install(a_reason);
+        switch (status) {
+        case hook::Status::Installed:
+            g_siteMask = (a_config.enableDispatcherHook ? 0x060u : 0u) |
+                         (a_config.enableResetObserver ? 0x39Fu : 0u) |
+                         (a_config.qualifyResource ? 0x3C00u : 0u) |
+                         (retarget::GetStatus().configured ? 0x1C000u : 0u);
+            g_transaction = std::move(transaction);
+            REX::INFO("[FERF] observer install status=INSTALLED siteMask={:03X}", g_siteMask);
+            return true;
+        case hook::Status::RolledBack:
+            a_reason = "observer installation rolled back";
+            return false;
+        case hook::Status::PreflightFailed:
+            a_reason = "observer preflight failed: " + a_reason;
+            return false;
+        case hook::Status::QuiesceFailed:
+            a_reason = "observer quiesce failed: " + a_reason;
+            return false;
+        case hook::Status::Partial:
+            g_transaction = std::move(transaction);
+            REX::ERROR("[FERF] observer install status=PARTIAL uncertainSites={} reason={}. Exiting test process.",
+                g_transaction->PatchedCount(), a_reason);
+            TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
+            return false;
+        case hook::Status::Clean:
+        default:
+            a_reason = "observer installation returned unexpected state";
             return false;
         }
-        if (!WriteTrampoline(batchTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason) ||
-            !WriteTrampoline(singleTrampoline, reinterpret_cast<void*>(&OnDispatch), a_reason)) {
-            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            return false;
-        }
-
-        g_applyMorphs = reinterpret_cast<ApplyMorphsFn>(a_moduleBase + a_profile.applyMorphsRva);
-        const auto applyMorphs = a_moduleBase + a_profile.applyMorphsRva;
-        if (!PatchCall(batchSite, batchTrampoline, applyMorphs, g_batch, a_reason)) {
-            if (!g_batch.patched) {
-                VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            } else {
-                // The batch site may still point at this trampoline. Keep it
-                // alive; the unused single trampoline can be released.
-                VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            }
-            return false;
-        }
-        if (!PatchCall(singleSite, singleTrampoline, applyMorphs, g_single, a_reason)) {
-            const bool singleStillPatched = g_single.patched;
-            const bool batchRestored = RestoreCall(g_batch);
-            if (singleStillPatched) {
-                a_reason += "; single CALL site remains patched";
-            }
-            if (!batchRestored) {
-                a_reason += "; batch CALL site remains patched";
-            }
-            if (singleStillPatched || !batchRestored) {
-                // Keep any trampoline a still-patched site may reference;
-                // free only the allocation proven unused.
-                if (batchRestored) {
-                    VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-                }
-                return false;
-            }
-            VirtualFree(reinterpret_cast<void*>(batchTrampoline), 0, MEM_RELEASE);
-            VirtualFree(reinterpret_cast<void*>(singleTrampoline), 0, MEM_RELEASE);
-            return false;
-        }
-        g_installed.store(true, std::memory_order_release);
-        return true;
     }
 
-    void LogDispatchSummary(std::string_view a_context)
+    void RegisterMessageListener(const Config& a_config)
     {
-        if (!g_installed.load(std::memory_order_acquire)) {
-            return;
-        }
-        const auto minimum = g_stats.minCount.load(std::memory_order_relaxed);
-        REX::INFO(
-            "[FERF] dispatcher summary context={} calls={} countRange=({},{}) lastCount={}",
-            a_context,
-            g_stats.calls.load(std::memory_order_relaxed),
-            minimum == UINT32_MAX ? 0 : minimum,
-            g_stats.maxCount.load(std::memory_order_relaxed),
-            g_stats.lastCount.load(std::memory_order_relaxed));
-    }
-
-    void RegisterMessageListener()
-    {
+        g_config = a_config;
         if (auto* messaging = F4SE::GetMessagingInterface()) {
-            messaging->RegisterListener(&OnF4SEMessage);
+            if (messaging->RegisterListener(&OnMessage)) {
+                return;
+            }
         }
+        REX::ERROR("[FERF] could not register the trace capture listener");
+    }
+
+    bool ExportTrace()
+    {
+        const auto directory = TraceDirectory();
+        if (directory.empty()) {
+            REX::WARN("[FERF] trace export skipped: documents folder unavailable");
+            return false;
+        }
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        if (error) {
+            REX::WARN("[FERF] trace directory create failed");
+            return false;
+        }
+        std::ostringstream wire;
+        Capture::Snapshot snapshot{};
+        std::uint64_t epoch = 0;
+        if (!GetCapture().TryExport(wire, snapshot, &epoch)) {
+            return false;
+        }
+
+        GUID id{};
+        wchar_t captureId[39]{};
+        if (FAILED(CoCreateGuid(&id)) || StringFromGUID2(id, captureId, 39) == 0) {
+            return false;
+        }
+        const std::filesystem::path idPath(captureId);
+        const auto stem = "FERF-Trace-" + idPath.string();
+        const auto csvPath = directory / (stem + ".csv");
+        std::ofstream csv(csvPath, std::ios::trunc);
+        if (!csv) {
+            REX::WARN("[FERF] trace export open failed");
+            return false;
+        }
+        csv << wire.str();
+        csv.close();
+        if (!csv) {
+            return false;
+        }
+
+        const auto manifestPath = directory / (stem + ".json");
+        const auto stagedManifest = directory / (stem + ".json.tmp");
+        std::ofstream manifest(stagedManifest, std::ios::trunc);
+        if (!manifest) {
+            REX::WARN("[FERF] trace manifest open failed");
+            return false;
+        }
+        manifest << "{\n"
+                 << "  \"plugin\": \"FERF\",\n"
+                 << "  \"version\": \"" << ferf::kVersionMajor << '.' << ferf::kVersionMinor
+                 << '.' << ferf::kVersionPatch << "\",\n"
+                 << "  \"runtime\": \"" << F4SE::GetRuntimeVersion().string() << "\",\n"
+                 << "  \"captureMode\": \"runtime\",\n"
+                 << "  \"schema\": 3,\n"
+                 << "  \"captureId\": \"" << idPath.string() << "\",\n"
+                 << "  \"captureEpoch\": " << epoch << ",\n"
+                 << "  \"csv\": \"" << csvPath.filename().string() << "\",\n"
+                 << "  \"installStatus\": \"INSTALLED\",\n"
+                 << "  \"installedSiteMask\": " << g_siteMask << ",\n"
+                 << "  \"commit\": \"" << FERF_BUILD_COMMIT << "\",\n"
+                 << "  \"eventCount\": " << snapshot.count << ",\n"
+                 << "  \"published\": " << snapshot.published << ",\n"
+                 << "  \"dropped\": " << snapshot.dropped << ",\n"
+                 << "  \"overwritten\": " << snapshot.overwritten << ",\n"
+                 << "  \"lostScopes\": " << snapshot.lostScopes << ",\n"
+                 << "  \"filteredEvents\": " << snapshot.filteredEvents << ",\n"
+                 << "  \"capacityOmittedEvents\": " << snapshot.capacityOmittedEvents << ",\n"
+                 << "  \"full\": " << (snapshot.full ? "true" : "false") << ",\n"
+                 << "  \"durationMs\": " << g_config.captureDurationMs << ",\n"
+                 << "  \"geometryFilter\": \"" << g_config.captureGeometry << "\",\n";
+        WriteRetargetManifestTail(manifest, retarget::ManifestSnapshot());
+        manifest.close();
+        if (!manifest) {
+            return false;
+        }
+        std::filesystem::rename(stagedManifest, manifestPath, error);
+        if (error) {
+            return false;
+        }
+        REX::INFO(
+            "[FERF] trace exported events={} dropped={} overwritten={}",
+            snapshot.count,
+            snapshot.dropped,
+            snapshot.overwritten);
+        return true;
     }
 }

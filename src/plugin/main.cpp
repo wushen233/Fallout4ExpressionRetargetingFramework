@@ -1,6 +1,8 @@
 #include "pch.h"
 
 #include "diagnostics.h"
+#include "observers.h"
+#include "retarget_executor.h"
 #include "ferf/version.h"
 #include "runtime_gate.h"
 
@@ -32,7 +34,7 @@ namespace
 
         if (profile.kind == ferf::runtime::Kind::Unsupported) {
             REX::WARN(
-                "[FERF] fail-closed: runtime {} is outside the FERF-01 OG 1.10.163 / AE 1.11.240 profiles; "
+                "[FERF] fail-closed: runtime {} is outside the supported OG 1.10.163 / AE 1.11.240 profiles; "
                 "no hooks or engine calls are installed.",
                 runtime.string());
             return true;
@@ -49,18 +51,74 @@ namespace
         }
         REX::INFO("[FERF] runtime image fingerprints verified for {}", profile.name);
 
-        const auto config = ferf::diagnostics::LoadConfig();
-        if (config.enableDispatcherHook) {
-            if (ferf::diagnostics::InstallDispatcherHooks(profile, base, reason)) {
-                REX::INFO("[FERF] read-only dispatcher diagnostics installed");
-            } else {
-                REX::ERROR("[FERF] dispatcher hook installation failed: {}", reason);
+        const auto config = ferf::diagnostics::LoadConfig(true);
+        const auto retargetConfig = ferf::retarget::LoadConfig();
+        if (retargetConfig.enabled) {
+            if (!config.qualifyResource || !config.enableDispatcherHook ||
+                !config.enableResetObserver || !config.enableCapture ||
+                ferf::runtime::IdentifyEvaluatorBackend(base) == ferf::runtime::EvaluatorBackend::UnknownModified) {
+                REX::ERROR("[FERF] retarget executor requires qualified observer capture and a recognized evaluator backend");
+                return true;
+            }
+            if (!ferf::runtime::VerifyExecutorSites(base)) {
+                REX::ERROR("[FERF] retarget executor site fingerprints differ");
+                return true;
+            }
+            const auto status = ferf::retarget::Configure(
+                retargetConfig, base, ferf::runtime::IdentifyEvaluatorBackend(base));
+            REX::INFO("[FERF] retarget executor configured={} assetValid={} shadowReady={} "
+                "writeRequested={} writeEligible={} reason={}",
+                status.configured, status.assetValid, status.shadowReady,
+                retargetConfig.write, status.writeEligible, status.reason);
+            if (!status.configured || !status.shadowReady) {
+                REX::ERROR("[FERF] retarget executor refused");
+                return true;
+            }
+        }
+        if (config.qualifyResource && runtime == F4SE::RUNTIME_1_10_163) {
+            const auto configReady = config.enableDispatcherHook && config.enableResetObserver &&
+                config.enableCapture && config.valid;
+            if (!configReady) {
+                REX::ERROR("[FERF] qualification configuration missing or invalid: {}{}{}{}",
+                    config.enableDispatcherHook ? "" : "EnableDispatcherHook=1 ",
+                    config.enableResetObserver ? "" : "EnableResetObserver=1 ",
+                    config.enableCapture ? "" : "EnableCapture=1 ",
+                    config.valid ? "" : "valid CaptureGeometry");
+            }
+            const auto qualification = ferf::runtime::VerifyQualificationSites(base, config.allowVerifiedCET);
+            if (!configReady || qualification.failed != 0 ||
+                qualification.backend == ferf::runtime::EvaluatorBackend::UnknownModified) {
+                REX::ERROR("[FERF] qualification refused configurationReady={} fingerprintFailures={}",
+                    configReady, qualification.failed);
+                return true;
+            }
+            ferf::diagnostics::SetEvaluatorBackend(qualification.backend);
+        }
+        if (config.enableDispatcherHook || config.enableResetObserver) {
+            if (!config.valid || (config.captureWeights && (!config.enableDispatcherHook || !config.enableCapture))) {
+                REX::ERROR("[FERF] invalid capture configuration");
+                return true;
+            }
+            if (runtime != F4SE::RUNTIME_1_10_163) {
+                REX::ERROR("[FERF] the isolated observer experiment requires OG 1.10.163");
+                return true;
+            }
+            if (config.captureWeights && !ferf::runtime::VerifyWeightCallers(base)) {
+                REX::ERROR("[FERF] native snapshot caller fingerprints differ");
+                return true;
+            }
+            if (!ferf::diagnostics::InstallObservers(profile, base, config, reason)) {
+                REX::ERROR("[FERF] isolated observer installation failed: {}. Exiting test process.", reason);
+                TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
+                return true;
+            }
+            REX::INFO("[FERF] runtime observer hooks installed");
+            if (config.enableCapture) {
+                ferf::diagnostics::RegisterMessageListener(config);
             }
         } else {
-            REX::INFO("[FERF] dispatcher diagnostics disabled by default");
+            REX::INFO("[FERF] observer hooks disabled");
         }
-
-        ferf::diagnostics::RegisterMessageListener();
         return true;
     }
 }

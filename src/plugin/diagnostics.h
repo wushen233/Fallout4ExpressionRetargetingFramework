@@ -1,33 +1,33 @@
 #pragma once
 
+#include "ferf/diagnostic_capture.h"
 #include "runtime_gate.h"
 
-#include <atomic>
 #include <cstdint>
-#include <string>
 
 namespace ferf::diagnostics
 {
     struct Config
     {
         bool enableDispatcherHook = false;
+        bool enableResetObserver = false;
+        bool enableCapture = false;
+        bool captureWeights = false;
+        bool captureOnLoad = true;
+        bool captureOnSave = false;
+        unsigned captureDurationMs = 500;
+        std::uintptr_t captureGeometry = 0;
+        bool qualifyResource = false;
+        bool allowVerifiedCET = false;
+        bool valid = true;
     };
 
-    [[nodiscard]] Config LoadConfig();
-
-    struct DispatchStats
-    {
-        std::atomic<std::uint64_t> calls{ 0 };
-        std::atomic<std::uint32_t> minCount{ UINT32_MAX };
-        std::atomic<std::uint32_t> maxCount{ 0 };
-        std::atomic<std::uint32_t> lastCount{ 0 };
-    };
-
-    [[nodiscard]] const DispatchStats& GetDispatchStats() noexcept;
-    [[nodiscard]] bool InstallDispatcherHooks(
+    [[nodiscard]] Config LoadConfig(bool logSource = false);
+    [[nodiscard]] bool InstallObservers(
         const runtime::Profile& a_profile,
         std::uintptr_t a_moduleBase,
+        const Config& a_config,
         std::string& a_reason);
-    void LogDispatchSummary(std::string_view a_context);
-    void RegisterMessageListener();
+    void RegisterMessageListener(const Config& a_config);
+    [[nodiscard]] bool ExportTrace();
 }

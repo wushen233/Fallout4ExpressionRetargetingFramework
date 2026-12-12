@@ -253,6 +253,102 @@
       }
     }
   },
+  "ferf02_reset_contract": {
+    "evidence": "VERIFIED_STATIC on OG de0d932e and AE fdcef37; AE 061c1ab3 cross-checked",
+    "images": {
+      "og": "de0d932e3d66d61619c36a2f47678964e1ab7ee4840e7be57b37c0f15c0d5bd1",
+      "ae-installed": "fdcef37ac1230af6d0b0050eb2142b139ef3a867b37b9211fb6edfcc646072f8",
+      "ae-local-f01": "061c1ab3738612dbc46d748f02c27795a1003501c90c15d1e649d8a07fcbbb4e"
+    },
+    "og": {
+      "head_part_update_loop": "0x685A60",
+      "animation_update_caller": "0x6861D2",
+      "other_caller_dl1": "0xD39740",
+      "reset_helper": "0x678E40",
+      "reset_helper_prologue": "48895c24104889742418574883ec3048",
+      "reset_call_1": {
+        "rva": "0x685B56",
+        "bytes": "e8e532ffff",
+        "target": "0x678E40"
+      },
+      "reset_call_2": {
+        "rva": "0x685BC8",
+        "bytes": "e87332ffff",
+        "target": "0x678E40"
+      },
+      "base_position_accessor": "0x6845B0",
+      "normal_commit_helper": "0x1BC3540",
+      "normal_commit_prologue": "48895c240848896c2410488974241857",
+      "normal_commit_call": {
+        "rva": "0x678F68",
+        "bytes": "e8d3a55401",
+        "target": "0x1BC3540"
+      },
+      "feature_commit_helper": "0x1BC3650",
+      "feature_commit_prologue": "488bc44488482041564883ec50488968",
+      "feature_commit_call": {
+        "rva": "0x678F25",
+        "bytes": "e826a75401",
+        "target": "0x1BC3650"
+      },
+      "head_batch_call": {
+        "rva": "0x685C0F",
+        "bytes": "e86c000000",
+        "target": "0x685C80"
+      },
+      "head_batch_wrapper": "0x685C80"
+      ,"head_batch_wrapper_prologue": "48895c2408574881ecf0010000f30f10"
+    },
+    "ae": {
+      "head_part_update_loop": "0x6E86F0",
+      "animation_update_caller": "0x6E90B3",
+      "other_caller_dl1": "0xC348C0",
+      "reset_helper": "0x6DE390",
+      "reset_helper_prologue": "48895c24104889742418574883ec3048",
+      "reset_call_1": {
+        "rva": "0x6E87F4",
+        "bytes": "e8975bffff",
+        "target": "0x6DE390"
+      },
+      "reset_call_2": {
+        "rva": "0x6E886A",
+        "bytes": "e8215bffff",
+        "target": "0x6DE390"
+      },
+      "base_position_accessor": "0x6E7360",
+      "normal_commit_helper": "0x16E4F60",
+      "normal_commit_prologue": "48895c240848896c2410488974241857",
+      "normal_commit_call": {
+        "rva": "0x6DE47E",
+        "bytes": "e8dd6a0001",
+        "target": "0x16E4F60"
+      },
+      "feature_commit_helper": "0x16E5060",
+      "feature_commit_prologue": "488bc44488482041564883ec50488968",
+      "feature_commit_call": {
+        "rva": "0x6DE456",
+        "bytes": "e8056c0001",
+        "target": "0x16E5060"
+      },
+      "head_batch_call": {
+        "rva": "0x6E88B1",
+        "bytes": "e86a000000",
+        "target": "0x6E8920"
+      },
+      "head_batch_wrapper": "0x6E8920"
+      ,"head_batch_wrapper_prologue": "40534881ecf0010000f30f1005270b24"
+    },
+    "conditions": {
+      "force_reset": "low byte of second argument",
+      "flag0": "node+0x17C bit0",
+      "flag7": "node+0x17C bit7",
+      "flag8": "node+0x17D bit0",
+      "distance_skip": "flag7 && !flag8 && distance <= threshold skips batch",
+      "animation_caller_argument": "animation update result or dirty byte at animationData+0x2D8",
+      "reset_is_conditional": true,
+      "did_reset_is_attempt_marker": true
+    }
+  },
   "morph_record_abi": {
     "primary": {
       "record_stride": "0x38",

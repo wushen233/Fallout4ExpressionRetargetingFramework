@@ -1,0 +1,59 @@
+name: plugin-compile
+
+on:
+  push:
+    branches: [feature/ferf-02-native-record-poc]
+    paths:
+      - ".github/workflows/plugin-compile.yml"
+      - "config/**"
+      - "include/**"
+      - "src/**"
+      - "xmake.lua"
+      - "tools/build/**"
+      - "tools/distribution/**"
+      - "docs/SOURCE-BUNDLE.md"
+      - "LICENSE"
+      - "EXCEPTIONS"
+      - "COPYRIGHT.md"
+      - "docs/DISTRIBUTION.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-plugin:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Validate packaging gates
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pytest
+          python -m pytest tests/python/test_distribution_stage.py -q
+          python tools/research/check_repository_policy.py
+
+      - name: Compile and stage FERF with pinned upstream
+        shell: pwsh
+        run: ./tools/build/compile-upstream.ps1 -StageCandidate
+
+      - name: Upload validated experimental candidate and source
+        uses: actions/upload-artifact@v4
+        with:
+          name: FERF-0.3.13-OG-Shadow-${{ github.sha }}
+          path: build/FERF-0.3.13-OG-Shadow-*.zip
+          if-no-files-found: error
+          retention-days: 14
