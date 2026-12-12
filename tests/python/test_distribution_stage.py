@@ -113,3 +113,14 @@ The information of target(ferf_core):
         stage.check_inventory(inventory.replace("v1.16.0", "v1.17.0"), revision)
     with pytest.raises(ValueError):
         stage.check_inventory(inventory + "\nCOMMONLIB_OPTION_INI=1\n", revision)
+
+
+@pytest.mark.parametrize("name", ["FERF.ini", "FERF.Shinano-Shadow.ini"])
+def test_candidate_write_switches(name):
+    text = (MODULE.parents[2] / "config" / name).read_text(encoding="utf-8")
+    stage.check_write_defaults(text)
+    for key in ("EnableRetargetWrite", "EnableControlledCommitExperiment",
+                "EnableContinuousCommitExperiment", "EnablePersistentCommitExperiment",
+                "EnableBatchCommitExperiment"):
+        with pytest.raises(ValueError, match=key):
+            stage.check_write_defaults(text.replace(f"{key}=0", f"{key}=1"))

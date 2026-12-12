@@ -1114,7 +1114,14 @@ namespace ferf::retarget
                 return g_runtime.status;
             }
             for (std::size_t i = 0; i < g_runtime.cache->Size(); ++i) {
-                g_runtime.batchNames.emplace_back(g_runtime.cache->Id(i).data());
+                Runtime::NameProbe probe(g_runtime.cache->Id(i).data());
+                if (!probe.Handle() || std::ranges::any_of(g_runtime.batchNames, [&](const auto& prior) {
+                        return probe.Handle() == prior.Handle();
+                    })) {
+                    g_runtime.status.reason = "missing or aliased batch record handle";
+                    return g_runtime.status;
+                }
+                g_runtime.batchNames.push_back(probe);
             }
         }
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;

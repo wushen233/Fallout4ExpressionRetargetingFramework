@@ -9,6 +9,7 @@ integrity. This is not an independent binary linker map or a live game test.
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import io
 import json
@@ -157,6 +158,16 @@ def check_inventory(raw: str, revision: str) -> dict:
             for target, items in sections.items()}
 
 
+def check_write_defaults(text: str) -> None:
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(text)
+    for key in ("EnableRetargetWrite", "EnableControlledCommitExperiment",
+                "EnableContinuousCommitExperiment", "EnablePersistentCommitExperiment",
+                "EnableBatchCommitExperiment"):
+        if config.get("Retarget", key, fallback=None) != "0":
+            raise ValueError(f"write switch must default to zero: {key}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[2])
@@ -237,8 +248,8 @@ def main() -> None:
             raise ValueError(f"default-off setting missing: {name}")
 
     shadow = (project / "config/FERF.Shinano-Shadow.ini").read_text(encoding="utf-8")
-    if not re.search(r"(?m)^EnableRetargetWrite=0\s*$", shadow):
-        raise ValueError("Shadow configuration must keep proxy writes disabled")
+    check_write_defaults(ini)
+    check_write_defaults(shadow)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
@@ -261,6 +272,7 @@ def main() -> None:
                 ("docs/FERF-03C-R8R1.md", "docs/FERF-03C-R8R1.md"),
                 ("docs/FERF-03C-R9.md", "docs/FERF-03C-R9.md"),
                 ("docs/FERF-03C-R10.md", "docs/FERF-03C-R10.md"),
+                ("docs/FERF-03C-R11.md", "docs/FERF-03C-R11.md"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
                 ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),
                 ("config/FERF.Shinano-Shadow.ini", "experiment-configs/FERF.Shinano-Shadow.ini"),
