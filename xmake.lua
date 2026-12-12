@@ -1,5 +1,5 @@
 set_project("Fallout4ExpressionRetargetingFramework")
-set_version("0.3.12")
+set_version("0.3.13")
 set_languages("c++23")
 set_warnings("allextra")
 set_encodings("utf-8")
@@ -21,6 +21,12 @@ target("ferf_core")
     add_headerfiles("include/ferf/**.h")
     add_includedirs("include", { public = true })
     set_group("FERF")
+
+target("ferf_benchmark")
+    set_kind("binary")
+    set_default(false)
+    add_deps("ferf_core")
+    add_files("tests/benchmark/batch.cpp")
 
 target("ferf_tests")
     set_kind("binary")
@@ -59,7 +65,7 @@ if has_config("ferf_build_plugin") or standalone then
             name = "FERF",
             author = "wushen233",
             description = "Fallout 4 Expression Retargeting Framework",
-            version = "0.3.12",
+            version = "0.3.13",
             plugin_template = path.join(os.scriptdir(), "config", "commonlibf4-plugin.cpp.in"),
             options = {
                 sig_scanning = false,

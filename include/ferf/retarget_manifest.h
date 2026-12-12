@@ -1,14 +1,27 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <locale>
 #include <ostream>
 #include <string_view>
 
 namespace ferf::diagnostics
 {
+    enum class Stage { Eligibility, Mapping, Validation, Basis, Oracle, Composition, Owned, Commit, Verification, Inclusive, Count };
+    inline constexpr std::array stageNames{"eligibility", "mapping", "validation", "basis", "oracle",
+        "composition", "owned", "commit", "verification", "inclusive"};
+    static_assert(stageNames.size() == static_cast<unsigned>(Stage::Count));
+    struct Timing
+    {
+        std::uint64_t count = 0, total = 0, maximum = 0;
+        std::array<std::uint64_t, 8> buckets{};
+    };
     struct RetargetManifestSnapshot
     {
+        std::string_view mode = "Legacy";
+        std::array<Timing, stageNames.size()> timing{};
+        std::uint64_t batchExact = 0, batchFallback = 0, batchRejected = 0;
         bool configured = false;
         bool assetValid = false;
         bool shadowReady = false;
@@ -47,6 +60,17 @@ namespace ferf::diagnostics
         out.imbue(std::locale::classic());
         out << std::dec
             << "  \"retarget\": {\n"
+            << "    \"measurement\": \"" << s.mode << "\",\n"
+            << "    \"batchExact\": " << s.batchExact << ", \"batchFallback\": " << s.batchFallback
+            << ", \"batchRejected\": " << s.batchRejected << ",\n    \"timingNs\": {";
+        for (std::size_t i = 0; i < s.timing.size(); ++i) {
+            const auto& t = s.timing[i];
+            out << (i ? ", " : "") << '"' << stageNames[i] << "\": {\"count\":" << t.count
+                << ",\"total\":" << t.total << ",\"max\":" << t.maximum << ",\"buckets\":[";
+            for (std::size_t j = 0; j < t.buckets.size(); ++j) out << (j ? "," : "") << t.buckets[j];
+            out << "]}";
+        }
+        out << "},\n"
             << "    \"configured\": " << (s.configured ? "true" : "false") << ",\n"
             << "    \"assetValid\": " << (s.assetValid ? "true" : "false") << ",\n"
             << "    \"shadowReady\": " << (s.shadowReady ? "true" : "false") << ",\n"

@@ -6,6 +6,7 @@
 #include "ferf/numeric_oracle.h"
 #include <cfenv>
 #include <chrono>
+#include <charconv>
 #include "ferf/packed_diff.h"
 #include "ferf/retarget_state.h"
 #include "ferf/tri_resource.h"
@@ -165,12 +166,46 @@ namespace ferf::retarget
             std::uint32_t inputCount = 0;
             std::array<float, kNativeChannelCount> sourceWeights{};
             std::array<bool, kNativeChannelCount> sourcePresent{};
+            BatchPlan batch;
+            bool matched = false;
             ProxyEvalResult proxy;
             float rawProxyWeight = 0.0F;
             bool scaledExperiment = false;
             float gain = 1.0F;
             std::uintptr_t proxyRecord = 0;
             ResolvedInputs resolved;
+        };
+
+        using diagnostics::Stage;
+        using Clock = std::chrono::steady_clock;
+        struct Counter
+        {
+            std::atomic<std::uint64_t> count{}, total{}, maximum{};
+            std::array<std::atomic<std::uint64_t>, 8> buckets{};
+            void Add(std::uint64_t ns) noexcept
+            {
+                constexpr auto order = std::memory_order_relaxed;
+                count.fetch_add(1, order);
+                total.fetch_add(ns, order);
+                auto peak = maximum.load(order);
+                while (peak < ns && !maximum.compare_exchange_weak(peak, ns, order)) {}
+                const auto bin = std::min<std::size_t>(7, std::bit_width(ns / 1000));
+                buckets[bin].fetch_add(1, order);
+            }
+        };
+        std::array<Counter, diagnostics::stageNames.size()> counters;
+        struct Timer
+        {
+            Stage stage;
+            Clock::time_point start = Clock::now();
+            void Stop() noexcept
+            {
+                if (stage == Stage::Count) return;
+                counters[static_cast<unsigned>(stage)].Add(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+                stage = Stage::Count;
+            }
+            ~Timer() { Stop(); }
         };
 
         struct Runtime
@@ -199,6 +234,8 @@ namespace ferf::retarget
                 }
             };
 
+            std::optional<DeltaCache> cache;
+            std::atomic<std::uint64_t> batchExact{}, batchFallback{}, batchRejected{};
             NameProbe proxyName;
             LockFn acquireGeometry = nullptr;
             UnlockFn releaseGeometry = nullptr;
@@ -239,6 +276,12 @@ namespace ferf::retarget
                 moduleBase = 0;
                 backend = runtime::EvaluatorBackend::UnknownModified;
                 graph.Clear();
+                cache.reset();
+                batchExact = batchFallback = batchRejected = 0;
+                for (auto& c : counters) {
+                    c.count = c.total = c.maximum = 0;
+                    for (auto& b : c.buckets) b = 0;
+                }
                 proxyName = NameProbe{};
                 acquireGeometry = nullptr;
                 releaseGeometry = nullptr;
@@ -842,6 +885,43 @@ namespace ferf::retarget
         config.proxyTriSha256 = ReadProfileString(L"ProxyTriSha256", L"", path);
         config.proxyRecordName = ReadProfileString(L"ProxyRecordName", L"FERF_Test_Mouth_Open", path);
         config.sourceChannelName = ReadProfileString(L"ProxySourceChannel", L"JawOpen", path);
+        config.measurement = ReadProfileString(L"MeasurementMode", L"Legacy", path);
+        const auto& mode = config.measurement;
+        const bool known = mode == "Legacy" || mode == "NativeBaseline" || mode == "Shadow" ||
+            mode == "SingleProxy" || mode == "MultiProxy";
+        if (!known || ReadProfileString(L"EnableBatchCommitExperiment", L"0", path) != "0" ||
+            (mode != "Legacy" && mode != "SingleProxy" && config.write) ||
+            (mode == "SingleProxy" && !config.persistentCommit)) {
+            config.valid = false;
+            config.reason = "invalid measurement mode or unsupported batch write";
+            return config;
+        }
+        if (mode == "MultiProxy") {
+            const auto parse = [](std::string_view text, auto& value) {
+                const auto end = text.data() + text.size();
+                const auto result = std::from_chars(text.data(), end, value);
+                return result.ec == std::errc{} && result.ptr == end;
+            };
+            unsigned count = 0;
+            config.valid = parse(ReadProfileString(L"BatchEdgeCount", L"", path), count) &&
+                count && count <= kNativeChannelCount * kTargetLimit &&
+                parse(ReadProfileString(L"BatchGain", L"1", path), config.profile.gain);
+            for (unsigned i = 0; config.valid && i < count; ++i) {
+                const auto key = L"BatchEdge" + std::to_wstring(i);
+                const auto line = ReadProfileString(key.c_str(), L"", path);
+                const auto first = line.find(',');
+                const auto last = line.rfind(',');
+                ExpressionEdge edge{};
+                config.valid = first < last && parse(line.substr(0, first), edge.source) &&
+                    parse(line.substr(last + 1), edge.gain);
+                if (config.valid) {
+                    edge.target = line.substr(first + 1, last - first - 1);
+                    config.valid = edge.target.starts_with("FERF_") && !FindChannel(edge.target);
+                    config.profile.edges.push_back(std::move(edge));
+                }
+            }
+            if (!config.valid) { config.reason = "invalid batch profile"; return config; }
+        }
         const auto actor = ReadProfileString(L"TargetActorFormId", L"", path);
         if (actor.empty()) {
             config.valid = false;
@@ -970,6 +1050,13 @@ namespace ferf::retarget
             g_runtime.status.reason = "proxy TRI DIFF compaction rejected";
             return g_runtime.status;
         }
+        if (a_config.measurement == "MultiProxy") {
+            g_runtime.cache = DeltaCache::Compile(a_config.profile, g_runtime.asset, g_runtime.asset.topologyHash);
+            if (!g_runtime.cache || a_config.write) {
+                g_runtime.status.reason = "batch profile binding failed or write requested";
+                return g_runtime.status;
+            }
+        }
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;
         g_runtime.status.assetValid = true;
         g_runtime.status.shadowReady = true;
@@ -998,7 +1085,9 @@ namespace ferf::retarget
         g_runtime.controlled = ControlledCommitSession(g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed);
         // Require a successful PostLoadGame/NewGame notification before any
         // persistent application. Listener failure leaves this gate closed.
-        if (g_runtime.status.persistentCommitArmed) { g_runtime.loadBlocked.store(true); }
+        g_runtime.status.continuousObservation = g_runtime.status.persistentCommitArmed ||
+            a_config.measurement == "Shadow" || a_config.measurement == "NativeBaseline" || g_runtime.cache.has_value();
+        if (g_runtime.status.continuousObservation) { g_runtime.loadBlocked.store(true); }
         g_runtime.status.reason = g_runtime.status.persistentCommitArmed ?
             "R10 persistent experimental pilot armed; general write qualification false" :
             g_runtime.status.continuousCommitArmed ?
@@ -1013,12 +1102,21 @@ namespace ferf::retarget
         return g_runtime.status;
     }
 
+    void RecordNativeCommit(std::uint64_t ns) noexcept
+    {
+        counters[static_cast<unsigned>(Stage::Commit)].Add(ns);
+    }
+
     bool NeedsRuntimeUpdate(void* node) noexcept
     {
-        if (!g_runtime.status.persistentCommitArmed) { return false; }
+        if (!g_runtime.status.continuousObservation) { return false; }
         // Nesting must be accounted for even if the nested node is not ours.
         if (t_updateDepth) { return true; }
         if (!node || g_runtime.loadBlocked.load() || g_runtime.stickyWriteDisabled.load()) { return false; }
+        if (g_runtime.config.targetActorFormId == 0x14 && g_runtime.config.measurement != "Legacy") {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            return player && player->GetFaceNodeSkinned() == node;
+        }
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
         auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
         return ref && ref->GetFaceNodeSkinned() == node;
@@ -1032,13 +1130,20 @@ namespace ferf::retarget
         if (!g_runtime.status.configured) { return false; }
         t_update.active = true;
         t_update.captureEpoch = captureEpoch;
-        if (g_runtime.status.persistentCommitArmed) { t_update.updateStart = std::chrono::steady_clock::now(); }
+        Timer lookup{Stage::Eligibility};
+        t_update.updateStart = lookup.start;
         t_update.lifecycleEpoch = g_runtime.lifecycleEpoch.load();
         t_update.node = a_node;
         auto* form = RE::TESForm::GetFormByID(g_runtime.config.targetActorFormId);
         auto* ref = form && form->IsActor() ? form->IsReference() : nullptr;
         auto* faceNode = ref ? ref->GetFaceNodeSkinned() : nullptr;
         t_update.target = faceNode && a_node == faceNode;
+        if (!t_update.target) lookup.stage = Stage::Count;
+        lookup.Stop();
+        if (g_runtime.config.measurement == "NativeBaseline") {
+            t_update.active = false;
+            return false;
+        }
         if (ref) {
             const auto* actor = static_cast<RE::Actor*>(ref);
             t_update.actor = actor->GetFormID();
@@ -1068,6 +1173,7 @@ namespace ferf::retarget
         if (lock) {
             if (g_runtime.pendingNode.load() != reinterpret_cast<std::uintptr_t>(node)) { return; }
             g_runtime.controlled.Interrupt();
+            if (g_runtime.controlled.State() == ControlledState::Interrupted) g_runtime.stickyWriteDisabled.store(true);
             g_runtime.priorReadyEpoch = 0;
             g_runtime.priorReadyCapture = 0;
         } else { g_runtime.stickyWriteDisabled.store(true); }
@@ -1078,21 +1184,14 @@ namespace ferf::retarget
     void EndUpdate() noexcept
     {
         if (--t_updateDepth != 0) { return; }
-        if (g_runtime.status.persistentCommitArmed && t_update.target) {
+        if (t_update.target) {
             const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t_update.updateStart).count());
             g_runtime.targetTimedUpdates.fetch_add(1);
             g_runtime.targetUpdateTotalNs.fetch_add(ns);
             auto maximum = g_runtime.targetUpdateMaxNs.load();
             while (ns > maximum && !g_runtime.targetUpdateMaxNs.compare_exchange_weak(maximum, ns)) {}
-            if (t_update.outsideApplied) {
-                const auto count = g_runtime.outsideCaptureApplied.load();
-                if (count == 1 || count % 256 == 0) {
-                    REX::INFO("[FERF] persistent runtime appliedOutsideCapture={} selected={} verified={} recovery={} targetTimedUpdates={} totalNs={} maxNs={}",
-                        count, g_runtime.mergedExecutions.load(), g_runtime.controlledPassed.load(), g_runtime.recoveryPassed.load(),
-                        g_runtime.targetTimedUpdates.load(), g_runtime.targetUpdateTotalNs.load(), g_runtime.targetUpdateMaxNs.load());
-                }
-            }
+            counters[static_cast<unsigned>(Stage::Inclusive)].Add(ns);
         }
         if (t_update.target && (!t_update.bindingObserved || t_update.targetAmbiguous)) {
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
@@ -1317,12 +1416,15 @@ namespace ferf::retarget
         auto native = std::span(t_nativeXYZ).first(n.components);
         auto actual = std::span(t_actualXYZ).first(n.components);
         if (!ReadBytes(n.temporary, actual.data(), actual.size_bytes())) { n.prepare = 4; return; }
+        Timer basis{Stage::Basis};
         for (std::size_t i = 0; i < native.size(); ++i) {
             native[i] = DecodeOgBasis(t_update.basisExpected[i]);
             if (std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i])) {
                 n.prepare = 2; return;
             }
         }
+        basis.Stop();
+        Timer oracle{Stage::Oracle};
         if (!t_dispatch.entryChain.SameIdentity(t_dispatch.lockedChain) ||
             !t_dispatch.entryAnchor.valid || t_dispatch.entryAnchor != t_dispatch.lockedAnchor) {
             n.prepare = 5; return;
@@ -1361,6 +1463,9 @@ namespace ferf::retarget
         // Native result is complete even when the source channel was omitted or
         // explicitly zero. Never manufacture a proxy record/weight for diagnosis.
         n.prepare = 10;
+        oracle.Stop();
+        if (g_runtime.cache) return;
+        Timer composition{Stage::Composition};
         n.proxyStatus = SelectProxyShadow(t_dispatch.proxy.state, t_dispatch.planBuilt);
         if (n.proxyStatus != ProxyShadowStatus::Prepared) { return; }
         auto merged = std::span(t_mergedXYZ).first(n.components);
@@ -1425,13 +1530,31 @@ namespace ferf::retarget
         if (!ReadBytes(n.temporary, actual.data(), actual.size_bytes())) {
             n.floating = witness.flag = 4; return true;
         }
-        witness.base = NumericHash(native);
-        witness.auxiliary = NumericHash(actual);
+        if (t_update.captureEpoch) {
+            witness.base = NumericHash(native);
+            witness.auxiliary = NumericHash(actual);
+        }
         if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = NumericHash(merged); }
         for (std::size_t i = 0; i < native.size(); ++i) {
             witness.shape += std::bit_cast<std::uint32_t>(native[i]) != std::bit_cast<std::uint32_t>(actual[i]);
         }
         n.floating = witness.flag = witness.shape == 0 ? 1 : 8;
+        if (g_runtime.cache) {
+            if (n.floating != 1 || !t_dispatch.topologyMatch || !CurrentCommitDomain(geometry) ||
+                std::fegetround() != FE_TONEAREST || !ReadCommitLock(geometry, n.lockOwner, n.lockDepthBefore)) return true;
+            auto owned = std::span(t_ownedXYZ).first(n.components);
+            Timer composition{Stage::Composition};
+            if (!g_runtime.cache->Compose(t_dispatch.batch, actual, owned)) return true;
+            composition.Stop();
+            Timer reference{Stage::Owned};
+            if (!g_runtime.cache->Reference(t_dispatch.batch, native, merged)) return true;
+            for (std::size_t i = 0; i < n.components; ++i) {
+                if (std::bit_cast<std::uint32_t>(owned[i]) != std::bit_cast<std::uint32_t>(merged[i]) ||
+                    PackOgBasis(owned[i]) != PackOgBasis(merged[i])) return true;
+            }
+            t_dispatch.matched = true;
+            return true;
+        }
         // R7: compute from the actual native Float32 snapshot using immutable
         // FERF-owned compacted TRI data. Do not read the borrowed proxy here.
         if (n.proxyStatus == ProxyShadowStatus::Prepared) {
@@ -1447,6 +1570,7 @@ namespace ferf::retarget
                 n.owned.status = OwnedCommitStatus::ContextChanged; return true;
             }
             auto owned = std::span(t_ownedXYZ).first(n.components);
+            Timer preparation{Stage::Owned};
             n.owned = CompareOwnedCommit(actual, merged, owned, *g_runtime.packedProxy, t_dispatch.proxy.weight);
             if (n.owned.status == OwnedCommitStatus::Exact) {
                 n.ownedFloatHash = NumericHash(owned);
@@ -1587,6 +1711,7 @@ namespace ferf::retarget
     void EndNumericCommit(void* geometry, diagnostics::TraceEvent& witness) noexcept
     {
         auto& n = t_dispatch.numeric;
+        Timer verification{Stage::Verification};
         witness.site = diagnostics::Site::NumericPacked;
         witness.dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry);
         witness.morphData = reinterpret_cast<std::uintptr_t>(t_dispatch.morphData);
@@ -1629,6 +1754,11 @@ namespace ferf::retarget
         witness.auxiliary = actual;
         if (n.proxyStatus == ProxyShadowStatus::Prepared) { witness.resourceArgument = merged; }
         n.packed = witness.flag = witness.shape == 0 ? 1 : 9;
+        if (g_runtime.cache) {
+            std::uint32_t owner = 0;
+            t_dispatch.matched = t_dispatch.matched && ReadCommitLock(geometry, owner, n.lockDepthAfter) &&
+                owner == n.lockOwner && n.lockDepthAfter == n.lockDepthBefore && CurrentCommitDomain(geometry);
+        }
         if (n.substituted) {
             n.appliedActualHash = actual;
             std::uint32_t ownerAfter = 0;
@@ -1685,7 +1815,8 @@ namespace ferf::retarget
         t_dispatch.morphData = a_morphData;
         t_dispatch.geometry = a_geometry;
         t_dispatch.inputCount = a_count;
-        if (a_count > kNativeChannelCount || !a_indices || !a_weights) {
+        Timer mapping{Stage::Mapping};
+        if (a_count > kNativeChannelCount || (a_count && (!a_indices || !a_weights))) {
             t_dispatch = {};
             return;
         }
@@ -1701,7 +1832,9 @@ namespace ferf::retarget
                 t_dispatch.sourcePresent[channel] = true;
             }
         }
-        t_dispatch.proxy = EvaluateSingleSource(
+        if (g_runtime.cache) {
+            t_dispatch.batch = g_runtime.cache->Evaluate(t_dispatch.sourceWeights, t_dispatch.sourcePresent);
+        } else t_dispatch.proxy = EvaluateSingleSource(
             g_runtime.graph, g_runtime.sourceChannel,
             t_dispatch.sourceWeights, t_dispatch.sourcePresent);
         t_dispatch.rawProxyWeight = t_dispatch.proxy.weight;
@@ -1714,6 +1847,8 @@ namespace ferf::retarget
             if (t_dispatch.proxy.weight == 0.0F) { t_dispatch.proxy.state = ProxyInputState::ExplicitZero; }
         }
         t_dispatch.completeResolution = ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved);
+        mapping.Stop();
+        Timer validation{Stage::Validation};
         if (!t_dispatch.completeResolution || a_morphData != t_update.resolvedMorphData ||
             !g_runtime.status.assetValid) {
             return;
@@ -1886,6 +2021,13 @@ namespace ferf::retarget
         if (n.owned.status == OwnedCommitStatus::Prepared) { n.owned.status = OwnedCommitStatus::ContextChanged; }
         const bool numericExact = n.prepare == 10 && n.commits == 1 && t_dispatch.evaluatorEntries == 1 &&
             n.floating == 1 && n.packed == 1;
+        if (g_runtime.cache) {
+            if (!numericExact || !t_dispatch.matched || !epochCurrent || !backendMatch || !chainConsistent ||
+                !anchorConsistent || !t_dispatch.bindingStable || !t_dispatch.topologyMatch ||
+                epoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load()) ++g_runtime.batchRejected;
+            else if (t_dispatch.batch.action == BatchAction::NativeFallback) ++g_runtime.batchFallback;
+            else ++g_runtime.batchExact;
+        }
         const bool proxyPrepared = n.proxyStatus == ProxyShadowStatus::Prepared;
         if (n.prepare != 0) { g_runtime.numericAttempts.fetch_add(1); }
         if (numericExact) { g_runtime.numericPassed.fetch_add(1); }
@@ -1935,7 +2077,8 @@ namespace ferf::retarget
                         g_runtime.stickyWriteDisabled.store(true);
                     }
                 } else if (g_runtime.controlled.State() == ControlledState::Applied) {
-                    const bool recovered = same && common && numericExact;
+                    const bool recovered = same && common && numericExact && !g_runtime.stickyWriteDisabled.load() &&
+                        !t_update.targetAmbiguous && t_update.targetCandidates == 1;
                     if (g_runtime.controlled.Recover(recovered)) {
                         n.controlled = ControlledResult::RecoveryExact;
                         g_runtime.recoveryPassed.fetch_add(1);
@@ -1947,7 +2090,7 @@ namespace ferf::retarget
                 }
                 // A clean native fallback is recoverable. Only a new positive
                 // fully verified shadow candidate may rearm a recovered pilot.
-                if (g_runtime.status.persistentCommitArmed && wasRecovered && ownedReady && !n.substituted &&
+                if (g_runtime.status.persistentCommitArmed && wasRecovered && same && ownedReady && !n.substituted &&
                     !g_runtime.stickyWriteDisabled.load()) { g_runtime.controlled.Rearm(true); }
                 if (((ownedReady && !n.substituted) || (g_runtime.status.continuousCommitArmed && appliedVerified)) &&
                     !g_runtime.stickyWriteDisabled.load()) {
@@ -1970,6 +2113,7 @@ namespace ferf::retarget
                 g_runtime.stickyWriteDisabled.store(true);
             }
         }
+        if (!t_update.captureEpoch) { t_dispatch = {}; return false; }
         const auto& e = t_dispatch.topology;
         topology.site = diagnostics::Site::TopologyBuffer;
         topology.shape = e.renderer;
@@ -2136,6 +2280,7 @@ namespace ferf::retarget
         g_runtime.binding.Invalidate();
         g_runtime.priorReadyEpoch = 0;
         g_runtime.controlled.Interrupt();
+        if (g_runtime.controlled.State() == ControlledState::Interrupted) g_runtime.stickyWriteDisabled.store(true);
         g_runtime.priorReadyCapture = 0;
         g_runtime.pendingNode.store(0);
     }
@@ -2143,7 +2288,21 @@ namespace ferf::retarget
     diagnostics::RetargetManifestSnapshot ManifestSnapshot()
     {
         const std::lock_guard lock(g_runtime.bindingMutex);
+        std::array<diagnostics::Timing, diagnostics::stageNames.size()> snapshot{};
+        for (std::size_t i = 0; i < counters.size(); ++i) {
+            auto& t = snapshot[i];
+            const auto& c = counters[i];
+            t.count = c.count.load();
+            t.total = c.total.load();
+            t.maximum = c.maximum.load();
+            for (std::size_t j = 0; j < t.buckets.size(); ++j) t.buckets[j] = c.buckets[j].load();
+        }
         return {
+            .mode = g_runtime.config.valid ? g_runtime.config.measurement.c_str() : "Invalid",
+            .timing = snapshot,
+            .batchExact = g_runtime.batchExact.load(),
+            .batchFallback = g_runtime.batchFallback.load(),
+            .batchRejected = g_runtime.batchRejected.load(),
             .configured = g_runtime.status.configured,
             .assetValid = g_runtime.status.assetValid,
             .shadowReady = g_runtime.status.shadowReady,

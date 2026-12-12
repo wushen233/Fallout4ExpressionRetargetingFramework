@@ -23,6 +23,7 @@ namespace
 
 #define FERF_CHECK(expression) Check((expression), #expression, __LINE__)
 
+bool TestExpressionProfile();
 bool TestDiagnosticRing();
 bool TestObserverAbi();
 bool TestTraceAndPatch();
@@ -40,6 +41,7 @@ int main(int argc, char** argv)
     if (argc == 3 && std::string_view(argv[1]) == "--export-trace-fixtures") {
         return ExportTraceFixtures(argv[2]) ? 0 : 1;
     }
+    FERF_CHECK(TestExpressionProfile());
     FERF_CHECK(TestDiagnosticRing());
     FERF_CHECK(TestObserverAbi());
     FERF_CHECK(TestTraceAndPatch());

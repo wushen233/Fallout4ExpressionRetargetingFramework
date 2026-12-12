@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime_gate.h"
+#include "ferf/expression_profile.h"
 #include "ferf/diagnostic_capture.h"
 #include "ferf/retarget_manifest.h"
 
@@ -17,6 +18,8 @@ namespace ferf::retarget
 
     struct Config
     {
+        std::string measurement = "Legacy";
+        ExpressionProfile profile;
         bool enabled = false;
         bool write = false;
         bool controlledCommit = false;
@@ -38,6 +41,7 @@ namespace ferf::retarget
 
     struct Status
     {
+        bool continuousObservation = false;
         bool configured = false;
         bool assetValid = false;
         bool shadowReady = false;
@@ -54,6 +58,7 @@ namespace ferf::retarget
         std::uintptr_t a_moduleBase,
         runtime::EvaluatorBackend a_backend) noexcept;
 
+    void RecordNativeCommit(std::uint64_t ns) noexcept;
     bool NeedsRuntimeUpdate(void* node) noexcept;
     bool BeginUpdate(void* a_node, std::uint64_t captureEpoch, diagnostics::TraceEvent& witness) noexcept;
     void OnUnobservedUpdate(void* node) noexcept;

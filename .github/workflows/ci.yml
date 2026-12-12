@@ -35,6 +35,11 @@ jobs:
           $env:FERF_TEST_EXE = (Get-ChildItem build -Recurse -Filter ferf_tests.exe | Select-Object -First 1).FullName
           python -m pytest tests/python/test_trace_analyzer.py -q
 
+      - name: Release batch benchmark
+        run: |
+          xmake build -y ferf_benchmark
+          xmake run ferf_benchmark
+
       - name: Whitespace check
         shell: pwsh
         run: |

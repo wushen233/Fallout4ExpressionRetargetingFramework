@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <chrono>
 
 #include "observers.h"
 #include "ferf/native_snapshot.h"
@@ -131,7 +132,7 @@ namespace ferf::diagnostics
                 .shape = reinterpret_cast<std::uintptr_t>(shape) };
             g_capture.Observe(event, [&] {
                 TraceEvent witness{.thread = GetCurrentThreadId()};
-                const bool described = (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) && retarget::BeginPart(shape, witness);
+                const bool described = (g_capture.HasActiveFrame() || retarget::GetStatus().continuousObservation) && retarget::BeginPart(shape, witness);
                 result = g_resolveHeadPart(shape);
                 if (described) {
                     retarget::EndPart(result);
@@ -227,14 +228,18 @@ namespace ferf::diagnostics
         void ObserveNumericCommit(void* geometry, const void* xyz, std::uint8_t flag, bool feature, Forward&& forward) noexcept
         {
             TraceEvent before{.thread = GetCurrentThreadId()};
-            const bool sampled = (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
-            if (sampled) { g_capture.Observe(before, [] {}); }
-            const auto* selected = sampled && (g_capture.HasActiveFrame() || retarget::GetStatus().persistentCommitArmed) ? retarget::SelectControlledCommit(geometry, xyz) : xyz;
+            const bool sampled = (g_capture.HasActiveFrame() || retarget::GetStatus().continuousObservation) && retarget::BeginNumericCommit(geometry, xyz, flag, feature, before);
+            if (sampled && g_capture.HasActiveFrame()) { g_capture.Observe(before, [] {}); }
+            const auto* selected = sampled && (g_capture.HasActiveFrame() || retarget::GetStatus().continuousObservation) ? retarget::SelectControlledCommit(geometry, xyz) : xyz;
+            if (!sampled) { forward(selected); return; }
+            const auto start = std::chrono::steady_clock::now();
             forward(selected);
+            retarget::RecordNativeCommit(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count());
             if (sampled) {
                 TraceEvent after{.thread = GetCurrentThreadId()};
                 retarget::EndNumericCommit(geometry, after);
-                g_capture.Observe(after, [] {});
+                if (g_capture.HasActiveFrame()) g_capture.Observe(after, [] {});
             }
         }
 

@@ -53,7 +53,7 @@ jobs:
       - name: Upload validated experimental candidate and source
         uses: actions/upload-artifact@v4
         with:
-          name: FERF-0.3.12-OG-Shadow-${{ github.sha }}
-          path: build/FERF-0.3.12-OG-Shadow-*.zip
+          name: FERF-0.3.13-OG-Shadow-${{ github.sha }}
+          path: build/FERF-0.3.13-OG-Shadow-*.zip
           if-no-files-found: error
           retention-days: 14
