@@ -75,6 +75,9 @@ bool TestTraceAndPatch()
 
     using namespace ferf::diagnostics;
     static Capture capture;
+    unsigned created = 0, forwarded = 0;
+    capture.ObserveLazy([&] { ++created; return TraceEvent{}; }, [&] { ++forwarded; });
+    if (created || forwarded != 1) return false;
     std::latch entered{1};
     std::latch finish{1};
     capture.Start();

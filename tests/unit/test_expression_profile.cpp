@@ -2,6 +2,8 @@
 #include "ferf/controlled_commit.h"
 #include "ferf/packed_basis.h"
 #include "ferf/numeric_oracle.h"
+#include "ferf/resource_binding.h"
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +14,17 @@
 bool TestExpressionProfile()
 {
     using namespace ferf;
+    ObservedBinding original{};
+    original.tokens.fill(1);
+    REQUIRE(SameApplicationDomain(original, original, 1, 1, 7, 7, false));
+    REQUIRE(!SameApplicationDomain(original, original, 1, 1, 7, 8, false));
+    REQUIRE(!SameApplicationDomain(original, original, 1, 1, 7, 7, true));
+    REQUIRE(!SameApplicationDomain(original, original, 1, 2, 7, 7, false));
+    for (std::size_t i = 0; i < original.tokens.size(); ++i) {
+        auto changed = original;
+        changed.tokens[i]++;
+        REQUIRE(!SameApplicationDomain(original, changed, 1, 1, 7, 7, false));
+    }
     TriResource tri;
     tri.vertexCount = 33;
     tri.topologyHash = 17;
@@ -37,7 +50,8 @@ bool TestExpressionProfile()
             present[i] = true;
         }
         const auto cache = DeltaCache::Compile(profile, tri, 17);
-        REQUIRE(cache);
+        REQUIRE(cache && cache->Size() == n);
+        REQUIRE(cache->Id(n - 1) == tri.records.back().name);
         for (int k = 0; k < 64; ++k) {
             double sum = 0;
             for (unsigned i = 0; i < n; ++i) {
@@ -50,7 +64,11 @@ bool TestExpressionProfile()
             REQUIRE(cache->Compose(plan, native, out));
             REQUIRE(std::memcmp(out.data(), reference.data(), sizeof(out)) == 0);
             for (unsigned i = 0; i < out.size(); ++i) REQUIRE(PackOgBasis(out[i]) == PackOgBasis(reference[i]));
-            if (n == 1) REQUIRE(plan.weights[0] == ControlledWeight(input[0], 0.25F));
+            if (n == 1 && input[0] > 0) {
+                REQUIRE(plan.weights[0] == ControlledWeight(input[0], 0.25F));
+                REQUIRE(CompareOwnedCommit(native, out, reference, cache->Payload(0),
+                    plan.weights[0]).status == OwnedCommitStatus::Exact);
+            }
             REQUIRE(!cache->Compose(plan, out, out));
             plan.weights[0] = 2;
             REQUIRE(!cache->Compose(plan, native, out));

@@ -89,6 +89,7 @@ namespace ferf::retarget
         const std::uint32_t* a_indices,
         const float* a_weights,
         void* a_geometry) noexcept;
+    void EndUntracedDispatch() noexcept;
     bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
                      diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 11>& lifetime) noexcept;
     void InvalidateBinding(bool loadBlocked) noexcept;

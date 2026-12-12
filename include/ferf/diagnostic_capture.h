@@ -110,6 +110,13 @@ namespace ferf::diagnostics
             return _frame && _frame->owner == this && _frame->epoch == CurrentEpoch();
         }
 
+        template<class Factory, class Original, class... Extras>
+        void ObserveLazy(Factory factory, Original original, Extras... extras)
+        {
+            if (!CurrentEpoch()) { original(); return; }
+            Observe(factory(), original, extras...);
+        }
+
         template<class Original, class Enrich = void (*)(TraceEvent&), class Finish = void (*)(TraceEvent&)>
         void Observe(TraceEvent event, Original&& original, Enrich enrich = +[](TraceEvent&) {},
                      Finish finish = +[](TraceEvent&) {})

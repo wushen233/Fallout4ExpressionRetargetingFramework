@@ -49,9 +49,11 @@ named FERF_ primary DIFF with nonzero overlapping vertices. Update the
 read-only ProxyTriSha256 and replace the second edge target. Keep the
 original ProxyRecordName as the native observation anchor. Never distribute
 the TRI. No runtime write path for batches, including when the reserved
-switch is set. Each owned record is bound to the same hashed TRI. Only
-the legacy anchor has native entry/locked/exit witnesses. Additional native
-record identity, payload, lifetime and lock coverage including ABA remain open.
+switch is set. Each owned record is bound to the same hashed TRI. Every
+mapped record requires unique primary name, address, scale, payload and
+layout checks at entry, locked decode, commit and exit. Set changes reset
+stability. Native lifetime leases, same-address ABA and live qualification
+of multi-record lock observations remain open.
 
 batchExact counts qualified float and pack comparisons against the scalar
 reference with verified native output. batchFallback counts qualified native
@@ -77,3 +79,9 @@ Run xmake run ferf_benchmark after building the target. Each row uses 4096
 vertices, 1/8 retained groups, 512 iterations after warmup. Only evaluation
 and production composition are timed. new_calls tracks ordinary scalar C++
 operator new on the benchmark thread. Runtime allocations remain unmeasured.
+
+
+Initial Release CI at db4752d0 (before additional native identity checks)
+reported 6850, 8106, 10661, 16193, 25941, 46327 and 74965 ns respectively
+for 1, 2, 4, 8, 16, 32 and 54 targets, zero ordinary new calls. See
+[run 48908819614](https://github.com/wushen233/Fallout4ExpressionRetargetingFramework/actions/runs/48908819614).

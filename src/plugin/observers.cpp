@@ -25,12 +25,12 @@ namespace ferf::diagnostics
         void OnEvaluator(std::uint32_t count, const void* records, const void* auxiliary,
                          const float* weights, void* geometry) noexcept
         {
-            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::GeometryEvaluator,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::GeometryEvaluator,
                 .base = reinterpret_cast<std::uintptr_t>(weights),
                 .resourceArgument = reinterpret_cast<std::uintptr_t>(records),
                 .auxiliary = reinterpret_cast<std::uintptr_t>(auxiliary),
-                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry), .count = count };
-            g_capture.Observe(event, [&] {
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(geometry), .count = count }; };
+            g_capture.ObserveLazy(event, [&] {
                     if (!retarget::TryEvaluator(
                             count, records, auxiliary, weights, geometry, g_evaluator)) {
                         g_evaluator(count, records, auxiliary, weights, geometry);
@@ -61,14 +61,14 @@ namespace ferf::diagnostics
                             std::size_t sourceStride, std::size_t count) noexcept
         {
             void* result = nullptr;
-            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = site,
                 .base = reinterpret_cast<std::uintptr_t>(source),
                 .resourceArgument = destinationStride,
                 .dispatchGeometry = reinterpret_cast<std::uintptr_t>(destination),
-                .count = static_cast<std::uint32_t>(count) };
+                .count = static_cast<std::uint32_t>(count) }; };
             bool sampled = false;
             std::uint16_t expected = 0;
-            g_capture.Observe(event, [&] {
+            g_capture.ObserveLazy(event, [&] {
                 result = g_basisWriter(destination, destinationStride, source, sourceStride, count);
             }, [&](TraceEvent&) {
                 if (!source || !destination || count == 0 || count > UINT16_MAX ||
@@ -128,16 +128,16 @@ namespace ferf::diagnostics
         void* OnResolveHeadPart(void* shape) noexcept
         {
             void* result = nullptr;
-            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
-                .shape = reinterpret_cast<std::uintptr_t>(shape) };
-            g_capture.Observe(event, [&] {
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::ResolveHeadPart,
+                .shape = reinterpret_cast<std::uintptr_t>(shape) }; };
+            g_capture.ObserveLazy(event, [&] {
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 const bool described = (g_capture.HasActiveFrame() || retarget::GetStatus().continuousObservation) && retarget::BeginPart(shape, witness);
                 result = g_resolveHeadPart(shape);
                 if (described) {
                     retarget::EndPart(result);
                     witness.morphData = reinterpret_cast<std::uintptr_t>(result);
-                    g_capture.Observe(witness, [] {});
+                    if (g_capture.HasActiveFrame()) g_capture.Observe(witness, [] {});
                 }
             }, [](TraceEvent&) {}, [&](TraceEvent& exit) {
                 exit.morphData = reinterpret_cast<std::uintptr_t>(result);
@@ -148,14 +148,14 @@ namespace ferf::diagnostics
         template<Site site>
         void OnUpdate(void* node, std::uint8_t flag) noexcept
         {
-            const TraceEvent event{ .thread = GetCurrentThreadId(), .site = site,
-                .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag };
-            g_capture.Observe(event, [&] {
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = site,
+                .node = reinterpret_cast<std::uintptr_t>(node), .flag = flag }; };
+            g_capture.ObserveLazy(event, [&] {
                 const bool admitted = g_capture.HasActiveFrame() || retarget::NeedsRuntimeUpdate(node);
                 if (admitted) {
                     TraceEvent witness{.thread = GetCurrentThreadId()};
                     if (retarget::BeginUpdate(node, g_capture.ActiveFrameEpoch(), witness)) {
-                        g_capture.Observe(witness, [] {});
+                        if (g_capture.HasActiveFrame()) g_capture.Observe(witness, [] {});
                     }
                 }
                 if (!admitted) { retarget::OnUnobservedUpdate(node); }
@@ -175,8 +175,8 @@ namespace ferf::diagnostics
             void* a_manager,
             void* a_shape)
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = a_site, .shape = reinterpret_cast<std::uintptr_t>(a_shape) };
-            g_capture.Observe(event, [&] {
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = a_site, .shape = reinterpret_cast<std::uintptr_t>(a_shape) }; };
+            g_capture.ObserveLazy(event, [&] {
                 retarget::OnReset(a_shape);
                 g_resetHelper(a_manager, a_shape);
             });
@@ -194,10 +194,10 @@ namespace ferf::diagnostics
 
         void OnNormalCommit(void* a_geometry, const void* a_base, std::uint8_t a_flag) noexcept
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::NormalCommit,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::NormalCommit,
                 .geometry = reinterpret_cast<std::uintptr_t>(a_geometry),
-                .base = reinterpret_cast<std::uintptr_t>(a_base), .flag = a_flag };
-            g_capture.Observe(event, [&] {
+                .base = reinterpret_cast<std::uintptr_t>(a_base), .flag = a_flag }; };
+            g_capture.ObserveLazy(event, [&] {
                 retarget::OnCommitBegin(a_geometry);
                 ForwardNormalCommit(g_normalCommit, a_geometry, a_base, a_flag);
                 retarget::OnCommitReturn(a_geometry);
@@ -210,11 +210,11 @@ namespace ferf::diagnostics
             const void* a_auxiliary,
             std::uint8_t a_flag) noexcept
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::FeatureCommit,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::FeatureCommit,
                 .geometry = reinterpret_cast<std::uintptr_t>(a_geometry),
                 .base = reinterpret_cast<std::uintptr_t>(a_base),
-                .auxiliary = reinterpret_cast<std::uintptr_t>(a_auxiliary), .flag = a_flag };
-            g_capture.Observe(event, [&] {
+                .auxiliary = reinterpret_cast<std::uintptr_t>(a_auxiliary), .flag = a_flag }; };
+            g_capture.ObserveLazy(event, [&] {
                 retarget::OnCommitBegin(a_geometry);
                 ForwardFeatureCommit(
                     g_featureCommit, a_geometry, a_base, a_auxiliary, a_flag);
@@ -255,10 +255,10 @@ namespace ferf::diagnostics
 
         void OnHeadBatch(void* a_node, void* a_context) noexcept
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::HeadBatch,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::HeadBatch,
                 .resourceArgument = reinterpret_cast<std::uintptr_t>(a_context),
-                .node = reinterpret_cast<std::uintptr_t>(a_node) };
-            g_capture.Observe(event, [&] {
+                .node = reinterpret_cast<std::uintptr_t>(a_node) }; };
+            g_capture.ObserveLazy(event, [&] {
                 g_headBatch(a_node, a_context);
             });
         }
@@ -270,12 +270,16 @@ namespace ferf::diagnostics
             float* a_weights,
             void* a_geometry) noexcept
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::BatchDispatch,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::BatchDispatch,
                 .morphData = reinterpret_cast<std::uintptr_t>(a_morphData),
-                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
-            g_capture.Observe(event, [&] {
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count }; };
+            g_capture.ObserveLazy(event, [&] {
                 retarget::BeginDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
                 g_batchDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
+                if (!g_capture.HasActiveFrame()) {
+                    retarget::EndUntracedDispatch();
+                    return;
+                }
                 TraceEvent witness{.thread = GetCurrentThreadId()};
                 TraceEvent topology{.thread = GetCurrentThreadId()}, comparison{.thread = GetCurrentThreadId()};
                 std::array<TraceEvent, 11> lifetime{};
@@ -286,7 +290,7 @@ namespace ferf::diagnostics
                         e.thread = GetCurrentThreadId();
                         g_capture.Observe(e, [] {});
                     }
-                    g_capture.Observe(witness, [] {});
+                    if (g_capture.HasActiveFrame()) g_capture.Observe(witness, [] {});
                 }
             }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }
@@ -298,10 +302,10 @@ namespace ferf::diagnostics
             float* a_weights,
             void* a_geometry) noexcept
         {
-            TraceEvent event{ .thread = GetCurrentThreadId(), .site = Site::SingleDispatch,
+            const auto event = [&] { return TraceEvent{ .thread = GetCurrentThreadId(), .site = Site::SingleDispatch,
                 .morphData = reinterpret_cast<std::uintptr_t>(a_morphData),
-                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count };
-            g_capture.Observe(event, [&] {
+                .dispatchGeometry = reinterpret_cast<std::uintptr_t>(a_geometry), .count = a_count }; };
+            g_capture.ObserveLazy(event, [&] {
                 g_singleDispatch(a_morphData, a_count, a_indices, a_weights, a_geometry);
             }, [&](TraceEvent& entry) { Snapshot(entry, a_indices, a_weights); });
         }

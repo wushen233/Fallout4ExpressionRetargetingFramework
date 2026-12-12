@@ -75,13 +75,21 @@ namespace ferf::retarget
             bool operator==(const RecordAnchor&) const noexcept = default;
         };
 
+        struct RecordIdentity
+        {
+            std::uintptr_t record = 0;
+            RecordAnchor anchor;
+            bool operator==(const RecordIdentity&) const noexcept = default;
+        };
+        using RecordSet = std::array<RecordIdentity, kTargetLimit>;
+
         struct UpdateState
         {
             bool active = false;
             bool target = false;
             bool bindingObserved = false;
             bool controlledProcessed = false;
-            bool outsideApplied = false;
+            std::uintptr_t actorIdentity = 0;
             std::uint64_t captureEpoch = 0;
             std::chrono::steady_clock::time_point updateStart{};
             std::uint64_t lifecycleEpoch = 0;
@@ -168,6 +176,7 @@ namespace ferf::retarget
             std::array<bool, kNativeChannelCount> sourcePresent{};
             BatchPlan batch;
             bool matched = false;
+            bool fallbackLock = false;
             ProxyEvalResult proxy;
             float rawProxyWeight = 0.0F;
             bool scaledExperiment = false;
@@ -235,6 +244,8 @@ namespace ferf::retarget
             };
 
             std::optional<DeltaCache> cache;
+            std::vector<NameProbe> batchNames;
+            RecordSet priorRecords{};
             std::atomic<std::uint64_t> batchExact{}, batchFallback{}, batchRejected{};
             NameProbe proxyName;
             LockFn acquireGeometry = nullptr;
@@ -277,6 +288,8 @@ namespace ferf::retarget
                 backend = runtime::EvaluatorBackend::UnknownModified;
                 graph.Clear();
                 cache.reset();
+                batchNames.clear();
+                priorRecords = {};
                 batchExact = batchFallback = batchRejected = 0;
                 for (auto& c : counters) {
                     c.count = c.total = c.maximum = 0;
@@ -325,6 +338,7 @@ namespace ferf::retarget
         constexpr std::size_t kMaxTopologyTriangles = 16384;
         inline thread_local std::array<std::uint64_t, kMaxTopologyTriangles> t_expectedTriangles, t_actualTriangles;
         inline thread_local DispatchState t_dispatch;
+        inline thread_local RecordSet t_records;
         inline thread_local std::array<float, kMaxTargetVertices * 3> t_nativeXYZ, t_mergedXYZ, t_actualXYZ, t_ownedXYZ;
         inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 60> t_numericPacked;
 
@@ -768,6 +782,49 @@ namespace ferf::retarget
             return geometry && geometry->numVertices == g_runtime.asset.vertexCount;
         }
 
+        bool CheckBatchRecords(bool bind) noexcept
+        {
+            if (!g_runtime.cache) return true;
+            const auto& names = g_runtime.batchNames;
+            const auto& anchor = t_dispatch.entryAnchor;
+            if (!anchor.valid || names.size() != g_runtime.cache->Size()) return false;
+            if (bind) {
+                t_records = {};
+                if (anchor.count > (UINTPTR_MAX - anchor.primary) / kPrimaryStride) return false;
+                for (std::uint32_t j = 0; j < anchor.count; ++j) {
+                    const auto address = anchor.primary + j * kPrimaryStride;
+                    std::uintptr_t handle = 0;
+                    if (!ReadRaw(address, handle)) return false;
+                    for (std::size_t i = 0; i < names.size(); ++i) {
+                        if (handle != names[i].Handle()) continue;
+                        if (!handle || t_records[i].record) return false;
+                        t_records[i] = {address, ReadRecordAnchor(t_dispatch.morphData, address)};
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                const auto& [address, entry] = t_records[i];
+                if (!entry.valid || entry.table != anchor.table || entry.primary != anchor.primary ||
+                    entry.count != anchor.count || entry != ReadRecordAnchor(t_dispatch.morphData, address)) return false;
+                for (std::size_t j = 0; j < t_dispatch.resolved.count; ++j) {
+                    if (address == t_dispatch.resolved.records[j]) return false;
+                }
+                NativeRecord view{};
+                float scale = 0;
+                std::uint32_t present = 0;
+                const auto& diff = g_runtime.cache->Payload(i);
+                if (!ReadNativeRecord(address, view) || !view.supported || view.data != entry.payload ||
+                    view.nameHandle != names[i].Handle() || !ReadRaw(address + 0x28, scale) ||
+                    !ReadRaw(address + 0x20, present) || !present || diff.bytes.size() > t_packedScratch.size()) return false;
+                const auto bytes = std::span(t_packedScratch).first(diff.bytes.size());
+                if (view.modelVertices != diff.modelVertices || view.packedVertices != diff.packedVertices ||
+                    view.runs != diff.runCount || !ReadBytes(view.data, bytes.data(), bytes.size()) ||
+                    !diff.Matches(view.modelVertices, view.packedVertices, view.runs, scale, bytes) ||
+                    entry != ReadRecordAnchor(t_dispatch.morphData, address)) return false;
+            }
+            return true;
+        }
+
         bool ReadBaseDirectoryFile(const std::string& a_relative, std::vector<std::uint8_t>& a_bytes) noexcept
         {
             a_bytes.clear();
@@ -1056,6 +1113,9 @@ namespace ferf::retarget
                 g_runtime.status.reason = "batch profile binding failed or write requested";
                 return g_runtime.status;
             }
+            for (std::size_t i = 0; i < g_runtime.cache->Size(); ++i) {
+                g_runtime.batchNames.emplace_back(g_runtime.cache->Id(i).data());
+            }
         }
         g_runtime.assetVertexCount = g_runtime.asset.vertexCount;
         g_runtime.status.assetValid = true;
@@ -1085,6 +1145,11 @@ namespace ferf::retarget
         g_runtime.controlled = ControlledCommitSession(g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed);
         // Require a successful PostLoadGame/NewGame notification before any
         // persistent application. Listener failure leaves this gate closed.
+        if (a_config.measurement == "SingleProxy" && !g_runtime.status.persistentCommitArmed) {
+            g_runtime.status.shadowReady = false;
+            g_runtime.status.reason = "single proxy measurement requires qualified persistent mode";
+            return g_runtime.status;
+        }
         g_runtime.status.continuousObservation = g_runtime.status.persistentCommitArmed ||
             a_config.measurement == "Shadow" || a_config.measurement == "NativeBaseline" || g_runtime.cache.has_value();
         if (g_runtime.status.continuousObservation) { g_runtime.loadBlocked.store(true); }
@@ -1098,7 +1163,7 @@ namespace ferf::retarget
         REX::INFO("[FERF] controlledCommitArmed={} continuousCommitArmed={} persistentCommitArmed={} processBudget={} gainPercent={} featureOnly=true captureOnly={}",
             g_runtime.status.controlledCommitArmed, g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed,
             g_runtime.controlled.Budget(), g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
-            !g_runtime.status.persistentCommitArmed);
+            !g_runtime.status.continuousObservation);
         return g_runtime.status;
     }
 
@@ -1146,6 +1211,7 @@ namespace ferf::retarget
         }
         if (ref) {
             const auto* actor = static_cast<RE::Actor*>(ref);
+            t_update.actorIdentity = reinterpret_cast<std::uintptr_t>(actor);
             t_update.actor = actor->GetFormID();
             t_update.race = actor->race ? actor->race->GetFormID() : 0;
             if (t_update.target && g_runtime.resourceLayoutVerified && !g_runtime.loadBlocked.load() &&
@@ -1153,6 +1219,7 @@ namespace ferf::retarget
                 t_update.declared = FindDeclaredPart(reinterpret_cast<std::uintptr_t>(actor->GetObjectReference()));
             }
         }
+        if (!captureEpoch) return false;
         witness.site = diagnostics::Site::TargetUpdate;
         witness.node = reinterpret_cast<std::uintptr_t>(a_node);
         witness.shape = reinterpret_cast<std::uintptr_t>(faceNode);
@@ -1247,15 +1314,17 @@ namespace ferf::retarget
             witness.flag |= 4;
             t_update.basisShape = a_shape;
         }
-        // Three numeric columns carry at most 24 UTF-8 bytes, no new CSV schema.
-        std::array<std::uint64_t, 3> nameBytes{};
-        const auto length = std::min(name.size(), sizeof(nameBytes));
-        if (length) { std::memcpy(nameBytes.data(), name.data(), length); }
-        witness.base = nameBytes[0];
-        witness.resourceArgument = nameBytes[1];
-        witness.auxiliary = nameBytes[2];
-        if (name.size() > sizeof(nameBytes)) { witness.flag |= 8; }
-        if (!rawName) { witness.flag |= 64; }
+        if (t_update.captureEpoch) {
+            // Three numeric columns carry at most 24 UTF-8 bytes, no new CSV schema.
+            std::array<std::uint64_t, 3> nameBytes{};
+            const auto length = std::min(name.size(), sizeof(nameBytes));
+            if (length) { std::memcpy(nameBytes.data(), name.data(), length); }
+            witness.base = nameBytes[0];
+            witness.resourceArgument = nameBytes[1];
+            witness.auxiliary = nameBytes[2];
+            if (name.size() > sizeof(nameBytes)) { witness.flag |= 8; }
+            if (!rawName) { witness.flag |= 64; }
+        }
         if (t_update.target && matches && domain) {
             if (t_update.selectedShape && t_update.selectedShape != a_shape) {
                 t_update.targetAmbiguous = true;
@@ -1394,7 +1463,7 @@ namespace ferf::retarget
             // memory reads; do not acquire holder locks or call engine APIs.
             t_dispatch.lockedChain = ReadResourceChain(t_update.node, t_dispatch.geometry, t_dispatch.morphData);
             t_dispatch.lockedAnchor = ReadRecordAnchor(t_dispatch.morphData, t_dispatch.proxyRecord);
-            t_dispatch.lockedSample = true;
+            t_dispatch.lockedSample = CheckBatchRecords(false);
         }
         return result(1);
     }
@@ -1542,6 +1611,7 @@ namespace ferf::retarget
         if (g_runtime.cache) {
             if (n.floating != 1 || !t_dispatch.topologyMatch || !CurrentCommitDomain(geometry) ||
                 std::fegetround() != FE_TONEAREST || !ReadCommitLock(geometry, n.lockOwner, n.lockDepthBefore)) return true;
+            if (n.lockDepthBefore != 1 || !CheckBatchRecords(false)) return true;
             auto owned = std::span(t_ownedXYZ).first(n.components);
             Timer composition{Stage::Composition};
             if (!g_runtime.cache->Compose(t_dispatch.batch, actual, owned)) return true;
@@ -1554,6 +1624,10 @@ namespace ferf::retarget
             }
             t_dispatch.matched = true;
             return true;
+        }
+        if (g_runtime.status.controlledCommitArmed && n.proxyStatus != ProxyShadowStatus::Prepared) {
+            t_dispatch.fallbackLock = CurrentCommitDomain(geometry) &&
+                ReadCommitLock(geometry, n.lockOwner, n.lockDepthBefore) && n.lockDepthBefore == 1;
         }
         // R7: compute from the actual native Float32 snapshot using immutable
         // FERF-owned compacted TRI data. Do not read the borrowed proxy here.
@@ -1596,7 +1670,8 @@ namespace ferf::retarget
             reinterpret_cast<std::uintptr_t>(t_dispatch.geometry), chain.container, chain.extra, chain.holder,
             chain.link, chain.middle, chain.owner, chain.morphData, chain.nodeResource, chain.animation,
             anchor.table, anchor.primary, anchor.count, t_dispatch.proxyRecord, anchor.payload,
-            t_dispatch.topology.renderer, t_dispatch.topology.indexBuffer, t_dispatch.topology.data, t_update.basisBase}};
+            t_dispatch.topology.renderer, t_dispatch.topology.indexBuffer, t_dispatch.topology.data, t_update.basisBase,
+            t_update.actorIdentity}};
     }
 
     const void* SelectControlledCommit(void* geometry, const void* xyz) noexcept
@@ -1757,6 +1832,11 @@ namespace ferf::retarget
         if (g_runtime.cache) {
             std::uint32_t owner = 0;
             t_dispatch.matched = t_dispatch.matched && ReadCommitLock(geometry, owner, n.lockDepthAfter) &&
+                owner == n.lockOwner && n.lockDepthAfter == n.lockDepthBefore && CurrentCommitDomain(geometry) && CheckBatchRecords(false);
+        }
+        if (t_dispatch.fallbackLock) {
+            std::uint32_t owner = 0;
+            t_dispatch.fallbackLock = ReadCommitLock(geometry, owner, n.lockDepthAfter) &&
                 owner == n.lockOwner && n.lockDepthAfter == n.lockDepthBefore && CurrentCommitDomain(geometry);
         }
         if (n.substituted) {
@@ -1834,9 +1914,10 @@ namespace ferf::retarget
         }
         if (g_runtime.cache) {
             t_dispatch.batch = g_runtime.cache->Evaluate(t_dispatch.sourceWeights, t_dispatch.sourcePresent);
-        } else t_dispatch.proxy = EvaluateSingleSource(
-            g_runtime.graph, g_runtime.sourceChannel,
-            t_dispatch.sourceWeights, t_dispatch.sourcePresent);
+        } else {
+            t_dispatch.proxy = EvaluateSingleSource(g_runtime.graph, g_runtime.sourceChannel,
+                t_dispatch.sourceWeights, t_dispatch.sourcePresent);
+        }
         t_dispatch.rawProxyWeight = t_dispatch.proxy.weight;
         t_dispatch.scaledExperiment = g_runtime.status.controlledCommitArmed;
         t_dispatch.gain = !t_dispatch.scaledExperiment ? 1.0F : g_runtime.status.persistentCommitArmed ?
@@ -1846,9 +1927,9 @@ namespace ferf::retarget
             // Underflow must not manufacture positive weight or a candidate.
             if (t_dispatch.proxy.weight == 0.0F) { t_dispatch.proxy.state = ProxyInputState::ExplicitZero; }
         }
-        t_dispatch.completeResolution = ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved);
         mapping.Stop();
         Timer validation{Stage::Validation};
+        t_dispatch.completeResolution = ResolveInputs(a_morphData, a_count, a_indices, a_weights, t_dispatch.resolved);
         if (!t_dispatch.completeResolution || a_morphData != t_update.resolvedMorphData ||
             !g_runtime.status.assetValid) {
             return;
@@ -1866,6 +1947,7 @@ namespace ferf::retarget
             t_dispatch.entryChain = ReadResourceChain(t_update.node, a_geometry, a_morphData);
         }
         t_dispatch.entryAnchor = ReadRecordAnchor(a_morphData, t_dispatch.proxyRecord);
+        if (!CheckBatchRecords(true)) t_dispatch.entryAnchor.valid = false;
 
     }
 
@@ -1959,8 +2041,15 @@ namespace ferf::retarget
         return false;
     }
 
-    bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
-                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 11>& lifetime) noexcept
+    struct DispatchTrace
+    {
+        diagnostics::TraceEvent& witness;
+        diagnostics::TraceEvent& topology;
+        diagnostics::TraceEvent& comparison;
+        std::array<diagnostics::TraceEvent, 11>& lifetime;
+    };
+
+    static bool FinishDispatch(DispatchTrace* trace) noexcept
     {
         if (t_updateDepth != 1) { return false; }
         // The decode context belongs only to the just-completed BatchDispatch.
@@ -1995,7 +2084,7 @@ namespace ferf::retarget
             t_dispatch.lockedChain.SameIdentity(t_dispatch.exitChain);
         const bool anchorConsistent = t_dispatch.entryAnchor.valid &&
             t_dispatch.entryAnchor == t_dispatch.lockedAnchor &&
-            t_dispatch.lockedAnchor == t_dispatch.exitAnchor;
+            t_dispatch.lockedAnchor == t_dispatch.exitAnchor && CheckBatchRecords(false);
         bool epochCurrent = false;
         std::uint64_t serial = 0;
         unsigned stable = 0;
@@ -2006,6 +2095,10 @@ namespace ferf::retarget
                 const auto token = CurrentBindingToken();
                 const bool first = !t_update.bindingObserved;
                 t_update.bindingObserved = true;
+                if (g_runtime.cache && anchorConsistent && epochCurrent && g_runtime.priorRecords != t_records) {
+                    g_runtime.binding.Invalidate();
+                    g_runtime.priorRecords = t_records;
+                }
                 t_dispatch.bindingStable = g_runtime.binding.Observe(epoch, token,
                     first && epochCurrent && chainConsistent && anchorConsistent && t_dispatch.topologyMatch,
                     g_runtime.config.minimumStableUpdates);
@@ -2022,7 +2115,7 @@ namespace ferf::retarget
         const bool numericExact = n.prepare == 10 && n.commits == 1 && t_dispatch.evaluatorEntries == 1 &&
             n.floating == 1 && n.packed == 1;
         if (g_runtime.cache) {
-            if (!numericExact || !t_dispatch.matched || !epochCurrent || !backendMatch || !chainConsistent ||
+            if (!numericExact || t_update.targetAmbiguous || t_update.targetCandidates != 1 || !t_dispatch.matched || !epochCurrent || !backendMatch || !chainConsistent ||
                 !anchorConsistent || !t_dispatch.bindingStable || !t_dispatch.topologyMatch ||
                 epoch != g_runtime.lifecycleEpoch.load() || g_runtime.loadBlocked.load()) ++g_runtime.batchRejected;
             else if (t_dispatch.batch.action == BatchAction::NativeFallback) ++g_runtime.batchFallback;
@@ -2050,10 +2143,10 @@ namespace ferf::retarget
             if (lock) {
                 const auto token = CurrentBindingToken();
                 t_update.controlledProcessed = true;
-                const bool same = epoch == g_runtime.lifecycleEpoch.load() && !g_runtime.loadBlocked.load() &&
+                const bool same = epoch == g_runtime.lifecycleEpoch.load() &&
                     (!g_runtime.status.continuousCommitArmed || g_runtime.status.persistentCommitArmed || g_runtime.applicationCapture == t_update.captureEpoch) &&
-                    epoch == g_runtime.applicationEpoch && token == g_runtime.applicationToken &&
-                    GetCurrentThreadId() == g_runtime.applicationThread;
+                    SameApplicationDomain(g_runtime.applicationToken, token, g_runtime.applicationEpoch, epoch,
+                        g_runtime.applicationThread, GetCurrentThreadId(), g_runtime.loadBlocked.load());
                 const bool common = epochCurrent && chainConsistent && anchorConsistent && backendMatch &&
                     t_dispatch.bindingStable && t_dispatch.topologyMatch && t_update.resetEntered &&
                     t_update.commitReturned && t_update.basisValid && t_dispatch.decodeBasis == 1 &&
@@ -2067,7 +2160,6 @@ namespace ferf::retarget
                         g_runtime.controlledPassed.fetch_add(1);
                         if (g_runtime.status.persistentCommitArmed && !t_update.captureEpoch) {
                             g_runtime.outsideCaptureApplied.fetch_add(1);
-                            t_update.outsideApplied = true;
                         }
                         appliedVerified = true;
                     }
@@ -2078,6 +2170,7 @@ namespace ferf::retarget
                     }
                 } else if (g_runtime.controlled.State() == ControlledState::Applied) {
                     const bool recovered = same && common && numericExact && !g_runtime.stickyWriteDisabled.load() &&
+                        (t_dispatch.fallbackLock || n.owned.status == OwnedCommitStatus::Exact) &&
                         !t_update.targetAmbiguous && t_update.targetCandidates == 1;
                     if (g_runtime.controlled.Recover(recovered)) {
                         n.controlled = ControlledResult::RecoveryExact;
@@ -2113,7 +2206,8 @@ namespace ferf::retarget
                 g_runtime.stickyWriteDisabled.store(true);
             }
         }
-        if (!t_update.captureEpoch) { t_dispatch = {}; return false; }
+        if (!trace) { t_dispatch = {}; return false; }
+        auto& [witness, topology, comparison, lifetime] = *trace;
         const auto& e = t_dispatch.topology;
         topology.site = diagnostics::Site::TopologyBuffer;
         topology.shape = e.renderer;
@@ -2260,6 +2354,15 @@ namespace ferf::retarget
             (t_update.commitReturned ? 128 : 0);
         t_dispatch = {};
         return true;
+    }
+
+    void EndUntracedDispatch() noexcept { FinishDispatch(nullptr); }
+
+    bool EndDispatch(diagnostics::TraceEvent& witness, diagnostics::TraceEvent& topology,
+                     diagnostics::TraceEvent& comparison, std::array<diagnostics::TraceEvent, 11>& lifetime) noexcept
+    {
+        DispatchTrace trace{witness, topology, comparison, lifetime};
+        return FinishDispatch(&trace);
     }
 
     const Status& GetStatus() noexcept

@@ -22,9 +22,17 @@ namespace ferf
 
     struct ObservedBinding
     {
-        std::array<std::uintptr_t, 20> tokens{};
+        std::array<std::uintptr_t, 21> tokens{};
         bool operator==(const ObservedBinding&) const noexcept = default;
     };
+
+    inline bool SameApplicationDomain(const ObservedBinding& expected, const ObservedBinding& current,
+        std::uint64_t applicationEpoch, std::uint64_t updateEpoch, std::uint32_t applicationThread,
+        std::uint32_t currentThread, bool blocked) noexcept
+    {
+        return !blocked && applicationEpoch && applicationEpoch == updateEpoch &&
+            applicationThread && applicationThread == currentThread && expected == current;
+    }
 
     // Caller serializes Observe/Invalidate; epoch is a message boundary, not
     // an engine resource generation. Identical ABA between observations is unknown.

@@ -38,6 +38,9 @@ namespace ferf
     {
     public:
         static std::optional<DeltaCache> Compile(const ExpressionProfile&, const TriResource&, std::uint64_t topology);
+        std::size_t Size() const noexcept { return targets.size(); }
+        std::string_view Id(std::size_t index) const { return targets.at(index).id; }
+        const PackedDiff& Payload(std::size_t index) const { return targets.at(index).packed; }
         BatchPlan Evaluate(const std::array<float, kNativeChannelCount>&,
                            const std::array<bool, kNativeChannelCount>&) const noexcept;
         bool Compose(const BatchPlan&, std::span<const float>, std::span<float>) const noexcept;
