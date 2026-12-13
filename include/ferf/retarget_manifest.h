@@ -54,10 +54,10 @@ namespace ferf::diagnostics
     };
     enum class BatchRejectReason { None, Warmup, MissingEvaluator, ZeroNative, InvalidInput, InvalidResource,
         RecordMismatch, LockMismatch, ThreadMismatch, LifecycleChange, TopologyMismatch, NumericalMismatch,
-        CommitMismatch, UnsupportedRoute, StickyFailure, Count };
+        CommitMismatch, UnsupportedRoute, StickyFailure, NoPackedChange, Count };
     inline constexpr std::array reasons{"none","warmup","missingEvaluator","zeroNative","invalidInput",
         "invalidResource","recordMismatch","lockMismatch","threadMismatch","lifecycleChange","topologyMismatch",
-        "numericalMismatch","commitMismatch","unsupportedRoute","stickyFailure"};
+        "numericalMismatch","commitMismatch","unsupportedRoute","stickyFailure","noPackedChange"};
     static_assert(reasons.size() == static_cast<unsigned>(BatchRejectReason::Count));
     struct BatchWitness
     {

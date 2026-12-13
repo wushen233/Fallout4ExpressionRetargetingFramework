@@ -50,3 +50,9 @@ def test_registry_limit_and_order():
     p["channels"][1]["edges"].append(["extra", 1])
     with pytest.raises(ValueError):
         graph(p)
+
+
+def test_comparison_fingerprints():
+    from tools.analysis.expression_asset import fingerprint
+    profiles = [json.loads(path.read_bytes()) for path in Path("config").glob("shinano-*.json")]
+    assert len({fingerprint(p) for p in profiles}) == len(profiles) >= 4

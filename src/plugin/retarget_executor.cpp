@@ -1224,10 +1224,14 @@ namespace ferf::retarget
         const auto replacementPilot = [&] {
             const auto& p = a_config.profile;
             const auto& masks = a_config.policies;
-            if (p.edges.size() != 2 || p.gain != 0.25F || p.edges[0].gain != 1 || p.edges[1].gain != 1 ||
+            if (p.edges.size() != 2 || p.edges[0].gain != 1 || p.edges[1].gain != 1 ||
                 p.edges[0].target != "FERF_Test_Mouth_Open" || p.edges[1].target != "FERF_Test_RUprLipUp") return false;
             const auto a = p.edges[0].source, b = p.edges[1].source;
-            return ((a == 41 && b == 18) || (a == 2 && b == 44)) &&
+            const bool semantic = a == 2 && b == 44;
+            if (!semantic && !(a == 41 && b == 18)) return false;
+            if (semantic && !masks.replace)
+                return p.gain == 0.25F && masks.additive == ((1ULL << a) | (1ULL << b));
+            return (p.gain == 0.25F || (semantic && p.gain == 1.F)) &&
                 masks.replace == (1ULL << a) && masks.additive == (1ULL << b);
         };
         const bool pinnedAsset = a_config.strict ?
@@ -1270,7 +1274,7 @@ namespace ferf::retarget
             "shadow-only; controlled commit not armed";
         REX::INFO("[FERF] controlledCommitArmed={} continuousCommitArmed={} persistentCommitArmed={} processBudget={} gainPercent={} featureOnly=true captureOnly={}",
             g_runtime.status.controlledCommitArmed, g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed,
-            g_runtime.controlled.Budget(), a_config.strict ? 25 : g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
+            g_runtime.controlled.Budget(), a_config.strict ? static_cast<unsigned>(100.F * a_config.profile.gain) : g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
             !g_runtime.status.continuousObservation);
         return g_runtime.status;
     }
@@ -2591,6 +2595,7 @@ namespace ferf::retarget
                     (n.controlledGate == ControlledGate::Target || n.controlledGate == ControlledGate::BudgetUsed))
                     return R::Warmup;
                 if (n.substituted || !b.active || n.controlled == ControlledResult::RecoveryExact) return R::None;
+                if (n.controlledGate == ControlledGate::NoPackedChange) return R::NoPackedChange;
                 if (n.controlledGate == ControlledGate::Lock) return R::LockMismatch;
                 if (n.controlledGate == ControlledGate::CurrentTopology) return R::TopologyMismatch;
                 if (n.controlledGate == ControlledGate::PriorBinding || n.controlledGate == ControlledGate::BudgetUsed)
@@ -2834,7 +2839,8 @@ namespace ferf::retarget
             .controlledCommitArmed = g_runtime.status.controlledCommitArmed,
             .continuousCommitArmed = g_runtime.status.continuousCommitArmed,
             .persistentCommitArmed = g_runtime.status.persistentCommitArmed,
-            .persistentGainPercent = g_runtime.config.persistentGainPercent,
+            .persistentGainPercent = g_runtime.config.strict ? static_cast<unsigned>(100.F * g_runtime.config.profile.gain) :
+                g_runtime.config.persistentGainPercent,
             .outsideCaptureApplied = g_runtime.outsideCaptureApplied.load(),
             .targetTimedUpdates = g_runtime.targetTimedUpdates.load(),
             .targetUpdateTotalNs = g_runtime.targetUpdateTotalNs.load(),

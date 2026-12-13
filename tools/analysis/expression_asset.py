@@ -88,10 +88,14 @@ def build(p, data, experiment=None):
              f"BatchGain={unit(p['gain'])}", f"BatchEdgeCount={len(edges)}"]
     lines += ["EnableReplacementCommitExperiment=0", f"ProfileFingerprint={fingerprint(p)}"]
     if experiment:
-        require(experiment in ("one", "bounded", "persistent") and p["gain"] == 0.25 and
+        semantic = edges == [(2,0,1.),(44,1,1.)]
+        transport = edges == [(41,0,1.),(18,1,1.)]
+        split = replace == 1 << edges[0][0] and add == 1 << edges[1][0]
+        overlay = semantic and not replace and add == (1 << 2 | 1 << 44)
+        require(experiment in ("one", "bounded", "persistent") and
                 names == ["FERF_Test_Mouth_Open", "FERF_Test_RUprLipUp"] and
-                edges in ([(41,0,1.),(18,1,1.)], [(2,0,1.),(44,1,1.)]) and
-                replace == 1 << edges[0][0] and add == 1 << edges[1][0], "pilot only")
+                (semantic or transport) and ((p["gain"] == 0.25 and (split or overlay)) or
+                (semantic and split and p["gain"] == 1)), "pilot only")
         lines[lines.index("MeasurementMode=MultiProxy")] = "MeasurementMode=ReplacementCommit"
         if replace == 1 << 41:
             lines[lines.index("ProxySourceChannel=JawOpen")] = "ProxySourceChannel=RUprLidDn"
@@ -137,6 +141,8 @@ def verify(p, w):
 def verify_history(p, rt):
     require(rt["measurement"] == "ReplacementCommit" and not rt["stickyWriteDisabled"]
             and not rt["controlledFailed"] and not rt["recoveryFailed"], "session")
+    require(rt["controlledPassed"] == rt["controlledSelected"] and
+            rt["outsideCaptureApplied"] <= rt["controlledPassed"], "application counts")
     unique = {}
     for w in rt["replacementV2"]:
         seq = w["sequence"]

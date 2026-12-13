@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "Shinano-full",
+  "qualification": "Shadow",
+  "actor": 20,
+  "headPart": "Shinano_Head",
+  "runtime": "1.10.163.0",
+  "path": "Meshes/Avatars/Shinano/Head.tri",
+  "sha256": "e0632ff071a7eff51644275c57f0e5ac2510edd6dfd954b6214924be560d02b2",
+  "orderedTopology": 17487727656825439134,
+  "neutral": 771761642053650210,
+  "vertexCorrespondence": "identity",
+  "range": [
+    0,
+    1
+  ],
+  "gain": 1,
+  "targets": {
+    "Mouth Open": {
+      "delta": "FERF_Test_Mouth_Open",
+      "corrective": null
+    },
+    "Upper Lip R": {
+      "delta": "FERF_Test_RUprLipUp"
+    }
+  },
+  "channels": [
+    {
+      "source": 2,
+      "expression": "JawOpen",
+      "policy": "ReplaceMappedNative",
+      "edges": [
+        [
+          "Mouth Open",
+          1
+        ]
+      ]
+    },
+    {
+      "source": 44,
+      "expression": "RUprLipUp",
+      "policy": "AdditiveOverlay",
+      "edges": [
+        [
+          "Upper Lip R",
+          1
+        ]
+      ]
+    },
+    {
+      "source": 41,
+      "expression": "RUprLidDn",
+      "policy": "PreserveNative",
+      "edges": []
+    }
+  ]
+}
