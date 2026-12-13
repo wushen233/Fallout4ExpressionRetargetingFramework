@@ -31,27 +31,27 @@ namespace ferf::diagnostics
         std::uint64_t count = 0, total = 0, maximum = 0;
         std::array<std::uint64_t, kTimingBins> buckets{};
     };
-        struct Counter
+    struct Counter
+    {
+        std::atomic<std::uint64_t> count{}, total{}, maximum{};
+        std::array<std::atomic<std::uint64_t>, kTimingBins> buckets{};
+        void Add(std::uint64_t ns) noexcept
         {
-            std::atomic<std::uint64_t> count{}, total{}, maximum{};
-            std::array<std::atomic<std::uint64_t>, kTimingBins> buckets{};
-            void Add(std::uint64_t ns) noexcept
-            {
-                constexpr auto order = std::memory_order_relaxed;
-                count.fetch_add(1, order);
-                total.fetch_add(ns, order);
-                auto peak = maximum.load(order);
-                while (peak < ns && !maximum.compare_exchange_weak(peak, ns, order)) {}
-                const auto bin = TimingBin(ns);
-                buckets[bin].fetch_add(1, order);
-            }
-            Timing Snapshot() const noexcept
-            {
-                Timing t{count.load(), total.load(), maximum.load(), {}};
-                for (std::size_t i=0; i<buckets.size(); ++i) t.buckets[i] = buckets[i].load();
-                return t;
-            }
-        };
+            constexpr auto order = std::memory_order_relaxed;
+            count.fetch_add(1, order);
+            total.fetch_add(ns, order);
+            auto peak = maximum.load(order);
+            while (peak < ns && !maximum.compare_exchange_weak(peak, ns, order)) {}
+            const auto bin = TimingBin(ns);
+            buckets[bin].fetch_add(1, order);
+        }
+        Timing Snapshot() const noexcept
+        {
+            Timing t{count.load(), total.load(), maximum.load(), {}};
+            for (std::size_t i=0; i<buckets.size(); ++i) t.buckets[i] = buckets[i].load();
+            return t;
+        }
+    };
     enum class BatchRejectReason { None, Warmup, MissingEvaluator, ZeroNative, InvalidInput, InvalidResource,
         RecordMismatch, LockMismatch, ThreadMismatch, LifecycleChange, TopologyMismatch, NumericalMismatch,
         CommitMismatch, UnsupportedRoute, StickyFailure, Count };

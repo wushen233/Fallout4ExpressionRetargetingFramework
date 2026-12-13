@@ -689,10 +689,12 @@ namespace ferf::retarget
                         a_resolved.auxiliarySupported = false;
                     }
                 }
+                bool mapped = false;
                 std::uint32_t index = kSecondaryLimit;
                 for (std::size_t mapOffset = 0; mapOffset + 1 < channelMap.size(); mapOffset += 2) {
                     if (channelMap[mapOffset] == channel) {
-                        if (g_runtime.config.selective && index != kSecondaryLimit) return false;
+                        if (mapped) return false;
+                        mapped = true;
                         index = channelMap[mapOffset + 1];
                         if (!g_runtime.config.selective) break;
                     }
@@ -1149,7 +1151,8 @@ namespace ferf::retarget
         }
         if (a_config.strict || a_config.measurement == "MultiProxy") {
             g_runtime.cache = DeltaCache::Compile(a_config.profile, g_runtime.asset, g_runtime.asset.topologyHash);
-            if (a_config.selective && (a_config.targetActorFormId != 0x14 ||
+            if (a_config.selective && (a_backend != runtime::EvaluatorBackend::VerifiedCET ||
+                !a_config.requireReset || a_config.discovery || a_config.targetActorFormId != 0x14 ||
                 a_config.topology != g_runtime.asset.topologyHash || a_config.neutral != g_runtime.asset.neutralHash ||
                 !g_runtime.cache || g_runtime.cache->Size() > 2)) {
                 g_runtime.status.reason = "selective profile identity mismatch or unsupported target count";
@@ -2305,7 +2308,12 @@ namespace ferf::retarget
                     if (b.weights[i]) b.active |= 1ULL << i;
                 }
                 using R = diagnostics::BatchRejectReason;
-                if (!numericExact || !t_dispatch.matched || !sel.count) b.reason = R::NumericalMismatch;
+                if (!t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible)
+                    b.reason = R::InvalidInput;
+                else if (!t_dispatch.resolved.count) b.reason = R::ZeroNative;
+                else if (!t_dispatch.lockChecked) b.reason = R::LockMismatch;
+                else if (!t_dispatch.recordsChecked) b.reason = R::RecordMismatch;
+                else if (!numericExact || !t_dispatch.matched || !sel.count) b.reason = R::NumericalMismatch;
                 else if (!chainConsistent || !anchorConsistent || !t_dispatch.bindingStable || !backendMatch ||
                     !epochCurrent || t_update.targetAmbiguous || t_update.targetCandidates != 1 ||
                     g_runtime.loadBlocked.load() || epoch != g_runtime.lifecycleEpoch.load()) b.reason = R::InvalidResource;
