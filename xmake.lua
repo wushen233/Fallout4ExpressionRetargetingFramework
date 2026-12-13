@@ -1,5 +1,5 @@
 set_project("Fallout4ExpressionRetargetingFramework")
-set_version("0.3.13")
+set_version("0.3.14")
 set_languages("c++23")
 set_warnings("allextra")
 set_encodings("utf-8")
@@ -65,7 +65,7 @@ if has_config("ferf_build_plugin") or standalone then
             name = "FERF",
             author = "wushen233",
             description = "Fallout 4 Expression Retargeting Framework",
-            version = "0.3.13",
+            version = "0.3.14",
             plugin_template = path.join(os.scriptdir(), "config", "commonlibf4-plugin.cpp.in"),
             options = {
                 sig_scanning = false,

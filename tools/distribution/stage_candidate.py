@@ -272,6 +272,7 @@ def main() -> None:
                 ("docs/FERF-03C-R8R1.md", "docs/FERF-03C-R8R1.md"),
                 ("docs/FERF-03C-R9.md", "docs/FERF-03C-R9.md"),
                 ("docs/FERF-03C-R10.md", "docs/FERF-03C-R10.md"),
+                ("docs/FERF-03C-R12.md", "docs/FERF-03C-R12.md"),
                 ("docs/FERF-03C-R11.md", "docs/FERF-03C-R11.md"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
                 ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),

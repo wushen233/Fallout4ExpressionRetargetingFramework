@@ -25,6 +25,18 @@ bool TestExpressionProfile()
         changed.tokens[i]++;
         REQUIRE(!SameApplicationDomain(original, changed, 1, 1, 7, 7, false));
     }
+    ExpressionProfile batch{0.25F, {{41,"FERF_Test_Mouth_Open",1}, {18,"FERF_Test_RUprLipUp",1},
+        {41,"FERF_Test_RUprLipUp",0.5F}, {18,"FERF_Test_Mouth_Open",0.5F}}};
+    REQUIRE(PinnedBatch(batch));
+    for (auto& edge : batch.edges) {
+        auto saved = edge;
+        edge.gain = 0.125F;
+        REQUIRE(!PinnedBatch(batch));
+        edge = saved;
+        edge.source++;
+        REQUIRE(!PinnedBatch(batch));
+        edge = saved;
+    }
     TriResource tri;
     tri.vertexCount = 33;
     tri.topologyHash = 17;
@@ -110,5 +122,25 @@ bool TestExpressionProfile()
         REQUIRE(session.Select(true) && session.Finish(true));
         REQUIRE(!session.Recover(false) && !session.Rearm(true) && !session.Select(true));
     }
+    tri.records.resize(2);
+    tri.records[0].name = batch.edges[0].target;
+    tri.records[1].name = batch.edges[1].target;
+    auto strict = DeltaCache::Compile(batch, tri, 17);
+    REQUIRE(strict);
+    present.fill(false);
+    present[41] = present[18] = true;
+    input[41] = 1;
+    input[18] = 0.25F;
+    auto asym = strict->Evaluate(input, present);
+    REQUIRE(asym.weights[0] == 0.28125F && asym.weights[1] == 0.1875F);
+    for (unsigned k = 0; k < 4096; ++k) {
+        REQUIRE(strict->Compose(asym, native, out) && strict->Reference(asym, native, reference));
+        REQUIRE(std::memcmp(out.data(), reference.data(), sizeof(out)) == 0);
+    }
+    input[18] = 0;
+    REQUIRE(strict->Evaluate(input, present).weights[1] == 0.125F);
+    batch.edges.resize(2);
+    auto split = DeltaCache::Compile(batch, tri, 17);
+    REQUIRE(split && split->Evaluate(input, present).weights[1] == 0);
     return true;
 }

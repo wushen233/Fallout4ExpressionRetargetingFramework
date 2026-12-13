@@ -24,6 +24,19 @@ namespace ferf
         std::vector<ExpressionEdge> edges;
     };
 
+    inline bool PinnedBatch(const ExpressionProfile& p) noexcept
+    {
+        constexpr std::array sources{41u, 18u, 41u, 18u};
+        constexpr std::array names{"FERF_Test_Mouth_Open", "FERF_Test_RUprLipUp"};
+        if (p.gain != 0.25F || p.edges.size() != sources.size()) return false;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto& e = p.edges[i];
+            if (e.source != sources[i] || e.response != EdgeResponse::Linear ||
+                e.target != names[i == 1 || i == 2] || e.gain != (i < 2 ? 1.F : 0.5F)) return false;
+        }
+        return true;
+    }
+
     inline constexpr std::size_t kTargetLimit = 64;
     enum class BatchAction { Invalid, NativeFallback, Compose };
     struct BatchPlan

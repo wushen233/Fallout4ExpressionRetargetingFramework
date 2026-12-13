@@ -54,6 +54,7 @@ namespace
         const auto config = ferf::diagnostics::LoadConfig(true);
         const auto retargetConfig = ferf::retarget::LoadConfig();
         if (retargetConfig.enabled) {
+            if (retargetConfig.strict && runtime != F4SE::RUNTIME_1_10_163) return true;
             if (!config.qualifyResource || !config.enableDispatcherHook ||
                 !config.enableResetObserver || !config.enableCapture ||
                 ferf::runtime::IdentifyEvaluatorBackend(base) == ferf::runtime::EvaluatorBackend::UnknownModified) {

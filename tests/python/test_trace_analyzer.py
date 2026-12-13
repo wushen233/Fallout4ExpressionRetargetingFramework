@@ -352,3 +352,19 @@ def test_persistent_gain_evidence(percent):
     assert controlled_weight_evidence(bits(raw), bits(raw * gain), bits(gain), True, True)
     assert not controlled_weight_evidence(bits(raw), bits(raw * gain), bits(gain), False, True)
     assert not controlled_weight_evidence(bits(raw), bits(raw * 0.5), bits(0.5), True, True)
+
+
+def test_strict_batch_evidence():
+    from analysis.trace_analyzer import verify_batch_witness, timing_percentiles
+    inputs = [0] * 54
+    inputs[41] = 0x3f800000
+    w = dict(profile="Shinano-R12-v1", sequence=2, present=(1 << 41) | (1 << 18),
+             positive=1 << 41, active=3, count=2, inputs=inputs, weights=[0x3e800000, 0x3e000000],
+             native=1, production=2, reference=2, expected=3, actual=3, resource=4,
+             epoch=1, serial=1, route=2, status=1, reason="none", floatMismatch=0, packedMismatch=0)
+    assert verify_batch_witness(w)["verified"]
+    for key, value in dict(positive=0, present=0, weights=[1, 2], active=1, route=1, status=0,
+                           actual=9, reference=4, serial=0, packedMismatch=1).items():
+        with pytest.raises(ValueError):
+            verify_batch_witness({**w, key: value})
+    assert timing_percentiles(dict(buckets=[0]*10+[95, 4, 1, 0], count=100))["p99UpperUs"] == 2048

@@ -1008,6 +1008,57 @@ def analyze(rows: list[Row], summary: dict[str, int]) -> dict:
     }
 
 
+def verify_batch_witness(b):
+    import struct
+    import math
+
+    def bits(x):
+        return struct.unpack("<I", struct.pack("<f", x))[0]
+
+    def require(test):
+        if not test:
+            raise ValueError("invalid strict batch witness")
+
+    require(b["profile"] == "Shinano-R12-v1")
+    require(len(b["inputs"]) == 54 and 0 <= b["present"] < 2**54)
+    values = [struct.unpack("<f", struct.pack("<I", i))[0] for i in b["inputs"]]
+    require(all(math.isfinite(v) and 0 <= v <= 1 for v in values))
+    require(all(not v or b["present"] & (1 << i) for i, v in enumerate(values)))
+    require(sum(1 << i for i, v in enumerate(values) if v > 0) == b["positive"])
+    x, y = values[41], values[18]
+    weights = [bits(max(0., (x + .5*y)*.25)), bits(max(0., (y + .5*x)*.25))]
+    require(weights == b["weights"])
+    mask = sum(1 << i for i, w in enumerate(weights) if w)
+    require(mask == b["active"] and mask.bit_count() == b["count"])
+    require(b["status"] in (1, 2, 3) and b["reason"] == "none" and b["route"] == 2)
+    require(all(type(b[k]) is int and 0 < b[k] < 2**64 for k in
+                ("native", "production", "reference", "expected", "actual", "resource", "epoch", "serial", "sequence")))
+    require(b["floatMismatch"] == b["packedMismatch"] == 0)
+    require(b["reference"] == b["production"] and b["expected"] == b["actual"])
+    if b["status"] == 1:
+        require(mask and b["production"] != b["native"])
+    if b["status"] == 2:
+        require(not mask)
+    if not mask:
+        require(b["native"] == b["production"])
+    return {"verified": True, "status": b["status"], "weights": weights}
+
+
+def timing_percentiles(row):
+    buckets = row["buckets"]
+    if len(buckets) != 14 or not row["count"] or sum(buckets) != row["count"]:
+        return None
+    result = {}
+    for p in (50, 95, 99):
+        total = 0
+        for i, count in enumerate(buckets):
+            total += count
+            if total * 100 >= p * row["count"]:
+                result[f"p{p}UpperUs"] = 2**i if i < 13 else row["max"] / 1000
+                break
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("trace", type=Path)
@@ -1034,6 +1085,11 @@ def main() -> None:
         ):
             parser.error("manifest does not match this FERF trace")
     result = analyze(rows, summary)
+    if args.manifest:
+        rt = manifest.get("retarget", {})
+        result["percentiles"] = {k: timing_percentiles(v) for k, v in rt.get("timingNs", {}).items()}
+        if rt.get("measurement") == "StrictCommit":
+            result["batchWitness"] = verify_batch_witness(rt["batchWitness"])
     candidates = (
         Path(__file__).with_name("native_channels.json"),
         Path(__file__).resolve().parents[2] / "assets/data/native_channels.json",

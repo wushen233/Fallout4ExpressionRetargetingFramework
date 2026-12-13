@@ -21,6 +21,7 @@ namespace ferf::retarget
         std::string measurement = "Legacy";
         ExpressionProfile profile;
         bool enabled = false;
+        bool strict = false;
         bool write = false;
         bool controlledCommit = false;
         bool continuousCommit = false;

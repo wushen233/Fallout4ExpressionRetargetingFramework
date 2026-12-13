@@ -8,17 +8,36 @@
 
 namespace ferf::diagnostics
 {
-    enum class Stage { Eligibility, Mapping, Validation, Basis, Oracle, Composition, Owned, Commit, Verification, Inclusive, Count };
+    enum class Stage { Eligibility, Mapping, Validation, Basis, Oracle, Composition, Owned, Commit, Verification, Inclusive, Admission, Resource, Payload, Topology, Fingerprint, Reference, PreCommit, Witness, Count };
     inline constexpr std::array stageNames{"eligibility", "mapping", "validation", "basis", "oracle",
-        "composition", "owned", "commit", "verification", "inclusive"};
+        "composition", "owned", "commit", "verification", "inclusive", "admission", "resource",
+        "payload", "topology", "fingerprint", "reference", "preCommit", "witness"};
     static_assert(stageNames.size() == static_cast<unsigned>(Stage::Count));
     struct Timing
     {
         std::uint64_t count = 0, total = 0, maximum = 0;
-        std::array<std::uint64_t, 8> buckets{};
+        std::array<std::uint64_t, 14> buckets{};
+    };
+    enum class BatchRejectReason { None, Warmup, MissingEvaluator, ZeroNative, InvalidInput, InvalidResource,
+        RecordMismatch, LockMismatch, ThreadMismatch, LifecycleChange, TopologyMismatch, NumericalMismatch,
+        CommitMismatch, UnsupportedRoute, StickyFailure, Count };
+    inline constexpr std::array reasons{"none","warmup","missingEvaluator","zeroNative","invalidInput",
+        "invalidResource","recordMismatch","lockMismatch","threadMismatch","lifecycleChange","topologyMismatch",
+        "numericalMismatch","commitMismatch","unsupportedRoute","stickyFailure"};
+    static_assert(reasons.size() == static_cast<unsigned>(BatchRejectReason::Count));
+    struct BatchWitness
+    {
+        std::uint64_t present{}, positive{}, native{}, production{}, reference{}, expected{}, actual{},
+            resource{}, epoch{}, serial{}, active{}, floatMismatch{}, packedMismatch{}, sequence{};
+        std::array<unsigned, 54> inputs{};
+        std::array<unsigned, 2> weights{};
+        unsigned route{}, status{};
+        BatchRejectReason reason{};
     };
     struct RetargetManifestSnapshot
     {
+        BatchWitness batch{};
+        std::array<std::uint64_t, reasons.size()> rejects{};
         std::string_view mode = "Legacy";
         std::array<Timing, stageNames.size()> timing{};
         std::uint64_t batchExact = 0, batchFallback = 0, batchRejected = 0;
@@ -60,6 +79,25 @@ namespace ferf::diagnostics
         out.imbue(std::locale::classic());
         out << std::dec
             << "  \"retarget\": {\n"
+            << "    \"batchRejectReasons\": {";
+        for (std::size_t i = 1; i < reasons.size(); ++i)
+            out << (i == 1 ? "" : ",") << '"' << reasons[i] << "\":" << s.rejects[i];
+        out << "},\n";
+        const auto& b = s.batch;
+        if (b.sequence) {
+            out << "    \"batchWitness\":{\"profile\":\"Shinano-R12-v1\",\"sequence\":" << b.sequence
+                << ",\"present\":" << b.present << ",\"positive\":" << b.positive
+                << ",\"active\":" << b.active << ",\"count\":" << ((b.active & 1) + (b.active >> 1))
+                << ",\"weights\":[" << b.weights[0] << ',' << b.weights[1] << "],\"inputs\":[";
+            for (unsigned i = 0; i < 54; ++i) out << (i ? "," : "") << b.inputs[i];
+            out << "],\"native\":" << b.native << ",\"production\":" << b.production
+                << ",\"reference\":" << b.reference << ",\"expected\":" << b.expected
+                << ",\"actual\":" << b.actual << ",\"floatMismatch\":" << b.floatMismatch
+                << ",\"packedMismatch\":" << b.packedMismatch << ",\"resource\":" << b.resource
+                << ",\"epoch\":" << b.epoch << ",\"serial\":" << b.serial << ",\"route\":" << b.route
+                << ",\"status\":" << b.status << ",\"reason\":\"" << reasons[static_cast<unsigned>(b.reason)] << "\"},\n";
+        }
+        out
             << "    \"measurement\": \"" << s.mode << "\",\n"
             << "    \"batchExact\": " << s.batchExact << ", \"batchFallback\": " << s.batchFallback
             << ", \"batchRejected\": " << s.batchRejected << ",\n    \"timingNs\": {";
