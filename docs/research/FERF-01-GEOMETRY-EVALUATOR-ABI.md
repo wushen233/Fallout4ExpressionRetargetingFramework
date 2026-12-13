@@ -1,5 +1,9 @@
 # FERF-01 — Geometry Evaluator ABI and Geometry Contract
 
+> FERF-02 update: the reset/commit point outside the evaluator was located and
+> offline-verified. See `FERF-02-RESET-CONTRACT.md`. The additive evaluator
+> result below still stands.
+
 ## ABI
 
 ```cpp
@@ -67,9 +71,8 @@ evaluator was not executed, but the same structure is present.
 
 ## What this means
 
-The native animation pipeline must have a reset point outside the evaluator,
-or native face animation would accumulate every frame. FERF-01 did not locate
-that reset. Until it is located and proven:
+The native animation pipeline has a reset point outside the evaluator. FERF-01
+did not locate it; FERF-02 did. Until the FERF-02 evidence is applied:
 
 - do not call the Geometry Evaluator directly with absolute per-frame weights;
 - do not treat NamedApply's non-FOD branch as a safe animation path;

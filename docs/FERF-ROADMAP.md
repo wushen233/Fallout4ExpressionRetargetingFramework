@@ -11,18 +11,16 @@ reviewable.
 
 ## FERF-02 — Native Record Backend POC
 
-- Locate the native dynamic-vertex reset point, or prove an explicit basis
-  restoration/delta-tracking design.
+- Reset point located and offline-verified on OG and both AE copies.
 - Prefer dispatcher argument injection over an extra evaluator call.
-- Unicorn oracle for the native DIFF evaluator.
-- Stable-basis and neutral-restore proof.
-- Resource-local MorphRecord resolver.
+- Unicorn oracle for reset, commit, DIFF evaluator, and native ApplyMorphs.
+- Resource-local MorphRecord resolver and BatchPlanner implemented.
 - Native record batch with primary/secondary strides.
-- Auxiliary-record semantics.
+- Auxiliary-record semantics partially characterized.
 - OG/AE offline numerical equivalence.
 
-Exit gate: repeated absolute-weight evaluation is drift-free, or the route is
-rejected with evidence.
+Exit gate: live resource identity, ownership, and read-only diagnostic
+validation, or the route is rejected with evidence.
 
 ## FERF-03 — Native Expression Capture
 

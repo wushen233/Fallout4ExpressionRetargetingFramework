@@ -1,5 +1,8 @@
 # FERF-01 — Native Record Backend Feasibility
 
+> FERF-02 update: the reset/commit contract and offline oracle have closed the
+> G1–G3 gates. See `FERF-02-ACCEPTANCE.md`.
+
 ## Proposal
 
 Capture native expression weights, evaluate the FERF retargeting graph, resolve

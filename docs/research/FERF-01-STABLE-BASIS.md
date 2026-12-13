@@ -1,5 +1,10 @@
 # FERF-01: OG Geometry Evaluator Stable-Basis Probe
 
+> FERF-02 update: the native reset/commit chain was subsequently located and
+> executed offline. See `FERF-02-RESET-CONTRACT.md` and
+> `FERF-02-DUAL-RUNTIME-ORACLE.md`. This FERF-01 document remains the negative
+> proof that the evaluator itself is additive.
+
 ## Verdict
 
 `VERIFIED_OFFLINE`: within OG `0x682290` and its normal commit path, the
