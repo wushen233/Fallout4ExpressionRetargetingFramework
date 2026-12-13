@@ -1,3 +1,5 @@
+#include "ferf/replacement.h"
+#include "ferf/retarget_manifest.h"
 #include "ferf/expression_profile.h"
 #include "ferf/controlled_commit.h"
 #include "ferf/packed_basis.h"
@@ -142,5 +144,42 @@ bool TestExpressionProfile()
     batch.edges.resize(2);
     auto split = DeltaCache::Compile(batch, tri, 17);
     REQUIRE(split && split->Evaluate(input, present).weights[1] == 0);
+    diagnostics::Counter timer;
+    for (unsigned i=0; i<13; ++i) {
+        const auto edge = 1000ULL << i;
+        REQUIRE(diagnostics::TimingBin(edge-1) == i && diagnostics::TimingBin(edge) == i+1);
+        timer.Add(edge-1);
+        timer.Add(edge);
+    }
+    auto snapshot = timer.Snapshot();
+    REQUIRE(snapshot.count == 26 && snapshot.maximum == 4096000 && snapshot.total == 16381987);
+    for (unsigned i=0; i<14; ++i) REQUIRE(snapshot.buckets[i] == (i && i<13 ? 2 : 1));
+    Policies policy{1ULL<<41, 1ULL<<18};
+    REQUIRE(policy.Valid());
+    present[2] = true;
+    input[2] = 1;
+    for (unsigned i=0; i<5; ++i) {
+        present[41] = i != 3;
+        input[41] = i == 1 ? 0.F : 1.F;
+        auto plan = split->Evaluate(input, present);
+        Selection sel{};
+        REQUIRE(sel.Add(2,policy,plan) && !sel.Add(2,policy,plan));
+        REQUIRE(sel.Add(18,policy,plan));
+        REQUIRE(sel.Add(41,policy,plan) == present[41]);
+        REQUIRE(sel.Complete(policy,plan) && (sel.preserved & 4));
+        REQUIRE(sel.replaced == (i%2 ? 0 : policy.replace));
+        REQUIRE(!sel.Add(54,policy,plan));
+    }
+    auto filtered = native;
+    auto scalar = native;
+    for (unsigned i=0; i<2; ++i) {
+        const auto& rec = split->Payload(i);
+        REQUIRE(ApplyOgDiff(filtered,rec.bytes,rec.modelVertices,rec.packedVertices,rec.runCount,rec.scale,0.5F));
+        REQUIRE(ScalarRecord(scalar,rec.bytes,rec.packedVertices,rec.runCount,rec.scale,0.5F));
+        REQUIRE(filtered == scalar);
+    }
+    REQUIRE(split->Compose(split->Evaluate(input,present),filtered,out));
+    REQUIRE(split->Reference(split->Evaluate(input,present),scalar,reference));
+    REQUIRE(out == reference);
     return true;
 }

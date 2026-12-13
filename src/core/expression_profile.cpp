@@ -76,6 +76,10 @@ namespace ferf
             plan.weights[i] = static_cast<float>(std::min(1.0, sums[i] * gain));
             if (plan.weights[i] > 0) plan.action = BatchAction::Compose;
         }
+        for (const auto& e : edges)
+            if (mask[e.source] && input[e.source] > 0 && e.gain > 0 && plan.weights[e.target] > 0 &&
+                static_cast<float>(static_cast<double>(input[e.source]) * e.gain * gain) > 0)
+                plan.contributing |= UINT64_C(1) << e.source;
         return plan;
     }
 

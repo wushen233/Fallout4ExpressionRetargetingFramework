@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <array>
 #include <bit>
+#include <atomic>
 #include <cstddef>
 #include <locale>
 #include <ostream>
@@ -30,6 +31,27 @@ namespace ferf::diagnostics
         std::uint64_t count = 0, total = 0, maximum = 0;
         std::array<std::uint64_t, kTimingBins> buckets{};
     };
+        struct Counter
+        {
+            std::atomic<std::uint64_t> count{}, total{}, maximum{};
+            std::array<std::atomic<std::uint64_t>, kTimingBins> buckets{};
+            void Add(std::uint64_t ns) noexcept
+            {
+                constexpr auto order = std::memory_order_relaxed;
+                count.fetch_add(1, order);
+                total.fetch_add(ns, order);
+                auto peak = maximum.load(order);
+                while (peak < ns && !maximum.compare_exchange_weak(peak, ns, order)) {}
+                const auto bin = TimingBin(ns);
+                buckets[bin].fetch_add(1, order);
+            }
+            Timing Snapshot() const noexcept
+            {
+                Timing t{count.load(), total.load(), maximum.load(), {}};
+                for (std::size_t i=0; i<buckets.size(); ++i) t.buckets[i] = buckets[i].load();
+                return t;
+            }
+        };
     enum class BatchRejectReason { None, Warmup, MissingEvaluator, ZeroNative, InvalidInput, InvalidResource,
         RecordMismatch, LockMismatch, ThreadMismatch, LifecycleChange, TopologyMismatch, NumericalMismatch,
         CommitMismatch, UnsupportedRoute, StickyFailure, Count };
@@ -46,8 +68,15 @@ namespace ferf::diagnostics
         unsigned route{}, status{};
         BatchRejectReason reason{};
     };
+    struct ReplacementWitness
+    {
+        std::uint64_t replace{}, additive{}, preserved{}, replaced{}, filtered{}, candidatePacked{};
+        unsigned count{}, retained{};
+        BatchWitness batch{};
+    };
     struct RetargetManifestSnapshot
     {
+        ReplacementWitness replacement{};
         std::array<BatchWitness, 4> history{};
         std::array<std::uint64_t, reasons.size()> rejects{};
         std::string_view mode = "Legacy";
@@ -95,6 +124,22 @@ namespace ferf::diagnostics
         for (std::size_t i = 1; i < reasons.size(); ++i)
             out << (i == 1 ? "" : ",") << '"' << reasons[i] << "\":" << s.rejects[i];
         out << "},\n";
+        const auto& r = s.replacement;
+        if (r.batch.sequence) {
+            const auto& w = r.batch;
+            out << "    \"replacementShadow\": {";
+            const auto field = [&](const char* key, auto value) { out << '"' << key << "\":" << value << ','; };
+            field("replace", r.replace); field("additive", r.additive);
+            field("preserved", r.preserved); field("replaced", r.replaced);
+            field("count", r.count); field("retained", r.retained);
+            field("filtered", r.filtered); field("candidatePacked", r.candidatePacked);
+            field("native", w.native); field("production", w.production); field("reference", w.reference);
+            field("expected", w.expected); field("actual", w.actual); field("active", w.active);
+            field("present", w.present); field("positive", w.positive);
+            out << "\"reason\":\"" << reasons[static_cast<unsigned>(w.reason)] << "\",\"inputs\":[";
+            for (unsigned i=0; i<w.inputs.size(); ++i) out << (i ? "," : "") << w.inputs[i];
+            out << "],\"weights\":[" << w.weights[0] << ',' << w.weights[1] << "]},\n";
+        }
         out << "    \"batchWitnesses\": [";
         bool first = true;
         for (const auto& b : s.history) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime_gate.h"
+#include "ferf/replacement.h"
 #include "ferf/expression_profile.h"
 #include "ferf/diagnostic_capture.h"
 #include "ferf/retarget_manifest.h"
@@ -21,6 +22,9 @@ namespace ferf::retarget
         std::string measurement = "Legacy";
         ExpressionProfile profile;
         bool enabled = false;
+        bool selective = false;
+        Policies policies{};
+        std::uint64_t topology{}, neutral{};
         bool strict = false;
         bool write = false;
         bool controlledCommit = false;

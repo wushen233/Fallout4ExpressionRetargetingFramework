@@ -42,7 +42,7 @@ namespace ferf
     struct BatchPlan
     {
         BatchAction action = BatchAction::Invalid;
-        std::uint64_t present = 0, positive = 0;
+        std::uint64_t present = 0, positive = 0, contributing = 0;
         std::array<float, kTargetLimit> weights{};
         const class DeltaCache* owner = nullptr;
     };
