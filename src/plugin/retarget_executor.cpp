@@ -192,7 +192,7 @@ namespace ferf::retarget
         struct Counter
         {
             std::atomic<std::uint64_t> count{}, total{}, maximum{};
-            std::array<std::atomic<std::uint64_t>, 8> buckets{};
+            std::array<std::atomic<std::uint64_t>, diagnostics::kTimingBins> buckets{};
             void Add(std::uint64_t ns) noexcept
             {
                 constexpr auto order = std::memory_order_relaxed;
@@ -200,7 +200,7 @@ namespace ferf::retarget
                 total.fetch_add(ns, order);
                 auto peak = maximum.load(order);
                 while (peak < ns && !maximum.compare_exchange_weak(peak, ns, order)) {}
-                const auto bin = std::min<std::size_t>(13, std::bit_width(ns / 1000));
+                const auto bin = diagnostics::TimingBin(ns);
                 buckets[bin].fetch_add(1, order);
             }
         };
@@ -2332,7 +2332,7 @@ namespace ferf::retarget
                 b.inputs[i] = std::bit_cast<unsigned>(t_dispatch.sourceWeights[i]);
             for (unsigned i = 0; i < 2; ++i) {
                 b.weights[i] = std::bit_cast<unsigned>(plan.weights[i]);
-                if (plan.weights[i] > 0) b.active |= 1u << i;
+                if (plan.weights[i] > 0) b.active |= UINT64_C(1) << i;
             }
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
             const auto reason = [&] {

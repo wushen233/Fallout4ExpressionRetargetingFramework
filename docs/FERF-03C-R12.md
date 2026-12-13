@@ -1,5 +1,9 @@
 # FERF-03C-R12 0.3.14
 
+Withdraw candidate 0344de3c. Its eight runtime counters used fourteen
+histogram indices. Use only a corrected build with matching counter and
+manifest extents. Repeat live tests after a process restart.
+
 R11 PARTIAL PASS / SHADOW CORE ACCEPTED. Owner evidence across two sessions
 8044 exact, 731 fallback, 8829/8829 native comparisons, no substitution.
 Last interval 290/290 exact. Inclusive baseline 333319800 ns/1606 vs

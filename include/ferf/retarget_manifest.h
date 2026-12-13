@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <locale>
 #include <ostream>
 #include <string_view>
@@ -13,10 +15,20 @@ namespace ferf::diagnostics
         "composition", "owned", "commit", "verification", "inclusive", "admission", "resource",
         "payload", "topology", "fingerprint", "reference", "preCommit", "witness"};
     static_assert(stageNames.size() == static_cast<unsigned>(Stage::Count));
+    inline constexpr std::size_t kTimingBins = 14;
+    constexpr std::size_t TimingBin(std::uint64_t ns) noexcept
+    {
+        const auto index = static_cast<std::size_t>(std::bit_width(ns / 1000));
+        return index < kTimingBins ? index : kTimingBins - 1;
+    }
+    static_assert(TimingBin(999) == 0 && TimingBin(1000) == 1);
+    static_assert(TimingBin(128000) == 8 && TimingBin(4095999) == 12);
+    static_assert(TimingBin(4096000) == 13 && TimingBin(UINT64_MAX) < kTimingBins);
+
     struct Timing
     {
         std::uint64_t count = 0, total = 0, maximum = 0;
-        std::array<std::uint64_t, 14> buckets{};
+        std::array<std::uint64_t, kTimingBins> buckets{};
     };
     enum class BatchRejectReason { None, Warmup, MissingEvaluator, ZeroNative, InvalidInput, InvalidResource,
         RecordMismatch, LockMismatch, ThreadMismatch, LifecycleChange, TopologyMismatch, NumericalMismatch,
