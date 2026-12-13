@@ -34,3 +34,19 @@ def test_shadow_schema():
     p["channels"][0]["source"] = 44
     with pytest.raises(ValueError):
         graph(p)
+
+
+def test_registry_limit_and_order():
+    from tools.analysis.expression_asset import fingerprint
+    p = profile()
+    initial = fingerprint(p)
+    p["channels"].reverse()
+    assert fingerprint(p) != initial
+    for i in range(62):
+        p["targets"][str(i)] = {"delta": f"FERF_{i}"}
+        p["channels"][1]["edges"].append([str(i), 0.25])
+    assert len(graph(p)[1]) == 64
+    p["targets"]["extra"] = {"delta": "FERF_64"}
+    p["channels"][1]["edges"].append(["extra", 1])
+    with pytest.raises(ValueError):
+        graph(p)

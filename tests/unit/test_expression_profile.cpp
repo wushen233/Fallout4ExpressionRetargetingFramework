@@ -170,6 +170,25 @@ bool TestExpressionProfile()
         REQUIRE(sel.replaced == (i%2 ? 0 : policy.replace));
         REQUIRE(!sel.Add(54,policy,plan));
     }
+    auto shared = batch;
+    shared.gain = 1;
+    shared.edges[1].target = shared.edges[0].target;
+    shared.edges.push_back(shared.edges[0]);
+    input[41] = input[18] = 1;
+    auto saturated = DeltaCache::Compile(shared, tri, 17);
+    REQUIRE(saturated && saturated->Evaluate(input,present).weights[0] == 1);
+    for (float gain : {0.F, std::bit_cast<float>(1u)}) {
+        shared.edges[0].gain = shared.edges[2].gain = gain;
+        input[41] = 0.125F;
+        auto tiny = DeltaCache::Compile(shared, tri, 17);
+        REQUIRE(tiny);
+        const auto plan = tiny->Evaluate(input,present);
+        REQUIRE(plan.weights[0] == 1 && !(plan.contributing & policy.replace));
+        Selection selection{};
+        REQUIRE(selection.Add(41,policy,plan) && selection.preserved == policy.replace);
+    }
+    shared.edges[2].target = "missing";
+    REQUIRE(!DeltaCache::Compile(shared,tri,17));
     auto filtered = native;
     auto scalar = native;
     for (unsigned i=0; i<2; ++i) {

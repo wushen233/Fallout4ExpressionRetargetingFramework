@@ -22,6 +22,7 @@ namespace ferf::retarget
         std::string measurement = "Legacy";
         ExpressionProfile profile;
         bool enabled = false;
+        std::uint64_t fingerprint{};
         bool selective = false;
         Policies policies{};
         std::uint64_t topology{}, neutral{};

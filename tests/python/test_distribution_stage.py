@@ -121,6 +121,14 @@ def test_candidate_write_switches(name):
     stage.check_write_defaults(text)
     for key in ("EnableRetargetWrite", "EnableControlledCommitExperiment",
                 "EnableContinuousCommitExperiment", "EnablePersistentCommitExperiment",
-                "EnableBatchCommitExperiment"):
+                "EnableBatchCommitExperiment", "EnableReplacementCommitExperiment"):
         with pytest.raises(ValueError, match=key):
             stage.check_write_defaults(text.replace(f"{key}=0", f"{key}=1"))
+
+
+def test_candidate_inventory():
+    root = MODULE.parents[2]
+    files = stage.candidate_files(root)
+    assert stage.version(root) == "0.3.16"
+    assert set(files) >= {p.relative_to(root).as_posix() for p in root.glob("docs/FERF-03C-R*.md")}
+    assert {"config/shinano-split.json", "config/shinano-transport.json"} <= set(files)

@@ -64,7 +64,7 @@ namespace ferf::diagnostics
         std::uint64_t present{}, positive{}, native{}, production{}, reference{}, expected{}, actual{},
             resource{}, epoch{}, serial{}, active{}, floatMismatch{}, packedMismatch{}, sequence{};
         std::array<unsigned, 54> inputs{};
-        std::array<unsigned, 2> weights{};
+        std::array<unsigned, 64> weights{};
         unsigned route{}, status{};
         BatchRejectReason reason{};
     };
@@ -73,9 +73,20 @@ namespace ferf::diagnostics
         std::uint64_t replace{}, additive{}, preserved{}, replaced{}, filtered{}, candidatePacked{};
         unsigned count{}, retained{};
         BatchWitness batch{};
+        unsigned targets{};
+    };
+    using SlotProof = std::array<std::uint64_t, 13>;
+    struct ReplacementEvent
+    {
+        BatchWitness batch{};
+        std::array<SlotProof, 54> slots{};
+        std::uint64_t basis{}, filtered{}, nativePacked{}, candidatePacked{}, contributing{}, preserved{}, replaced{},
+            replace{}, additive{}, fingerprint{}, pre{}, post{};
+        unsigned count{}, thread{}, depth{}, gate{}, failure{}, targets{};
     };
     struct RetargetManifestSnapshot
     {
+        std::array<ReplacementEvent, 8> events{};
         ReplacementWitness replacement{};
         std::array<BatchWitness, 4> history{};
         std::array<std::uint64_t, reasons.size()> rejects{};
@@ -138,8 +149,46 @@ namespace ferf::diagnostics
             field("present", w.present); field("positive", w.positive);
             out << "\"reason\":\"" << reasons[static_cast<unsigned>(w.reason)] << "\",\"inputs\":[";
             for (unsigned i=0; i<w.inputs.size(); ++i) out << (i ? "," : "") << w.inputs[i];
-            out << "],\"weights\":[" << w.weights[0] << ',' << w.weights[1] << "]},\n";
+            out << "],\"weights\":[";
+            for (unsigned i=0; i<r.targets; ++i) out << (i ? "," : "") << w.weights[i];
+            out << "]},\n";
         }
+        out << "    \"replacementV2\":[";
+        bool separator = false;
+        for (const auto& v : s.events) {
+            const auto& b = v.batch;
+            if (!b.sequence) continue;
+            if (separator) out << ',';
+            separator = true;
+            out << '{';
+            const auto field = [&](const char* key, auto value) { out << '"' << key << "\":" << value << ','; };
+            field("sequence", b.sequence); field("fingerprint", v.fingerprint);
+            field("present", b.present); field("positive", b.positive); field("contributing", v.contributing);
+            field("replace", v.replace); field("additive", v.additive);
+            field("preserve", ((1ULL << 54)-1) & ~(v.replace | v.additive));
+            field("preserved", v.preserved); field("replaced", v.replaced);
+            field("count", v.count); field("retained", std::popcount(v.preserved));
+            field("basis", v.basis); field("filtered", v.filtered); field("native", b.native);
+            field("candidatePacked", v.candidatePacked); field("nativePacked", v.nativePacked);
+            field("expected", b.expected); field("actual", b.actual); field("active", b.active);
+            field("production", b.production); field("reference", b.reference);
+            field("floatMismatch", b.floatMismatch); field("packedMismatch", b.packedMismatch);
+            field("pre", v.pre); field("post", v.post); field("resource", b.resource);
+            field("epoch", b.epoch); field("serial", b.serial); field("thread", v.thread);
+            field("depth", v.depth); field("gate", v.gate); field("failure", v.failure); field("status", b.status);
+            out << "\"reason\":\"" << reasons[static_cast<unsigned>(b.reason)] << "\",\"inputs\":[";
+            for (unsigned i=0; i<b.inputs.size(); ++i) out << (i ? "," : "") << b.inputs[i];
+            out << "],\"weights\":[";
+            for (unsigned i=0; i<v.targets; ++i) out << (i ? "," : "") << b.weights[i];
+            out << "],\"slots\":[";
+            for (unsigned i=0; i<v.count; ++i) {
+                out << (i ? ",[" : "[");
+                for (unsigned j=0; j<v.slots[i].size(); ++j) out << (j ? "," : "") << v.slots[i][j];
+                out << ']';
+            }
+            out << "]}";
+        }
+        out << "],\n";
         out << "    \"batchWitnesses\": [";
         bool first = true;
         for (const auto& b : s.history) {

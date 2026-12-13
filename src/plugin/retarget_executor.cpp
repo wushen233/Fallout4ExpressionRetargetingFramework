@@ -66,6 +66,7 @@ namespace ferf::retarget
             std::uintptr_t npc = 0, part = 0;
             std::uint32_t npcId = 0, partId = 0, slotMask = 0, matches = 0;
             bool complete = false;
+            bool operator==(const DeclaredPart&) const noexcept = default;
         };
 
         struct RecordAnchor
@@ -175,6 +176,7 @@ namespace ferf::retarget
             std::uint32_t inputCount = 0;
             std::array<float, kNativeChannelCount> sourceWeights{};
             std::array<bool, kNativeChannelCount> sourcePresent{};
+            std::uintptr_t indices{}, weights{}, evalRecords{}, evalWeights{}, evalAux{};
             Selection selection{};
             std::uint64_t filteredHash{}, candidatePacked{};
             diagnostics::BatchWitness evidence;
@@ -237,6 +239,7 @@ namespace ferf::retarget
             std::optional<DeltaCache> cache;
             std::vector<NameProbe> batchNames;
             RecordSet priorRecords{}, applicationRecords{};
+            std::array<diagnostics::ReplacementEvent, 8> events{};
             diagnostics::ReplacementWitness replacement{};
             std::array<diagnostics::BatchWitness, 4> history{};
             std::uint64_t sequence = 0;
@@ -286,6 +289,7 @@ namespace ferf::retarget
                 batchNames.clear();
                 priorRecords = {};
                 applicationRecords = {};
+                events = {};
                 history = {};
                 sequence = 0;
                 for (auto& count : rejects) count.store(0);
@@ -332,6 +336,7 @@ namespace ferf::retarget
         Runtime g_runtime;
         inline thread_local unsigned t_updateDepth = 0;
         inline thread_local UpdateState t_update;
+        inline thread_local diagnostics::ReplacementEvent proof;
         inline thread_local std::array<std::uint8_t, kMaxTargetVertices * 7> t_packedScratch;
         inline thread_local std::array<std::uint8_t, 256 * 1024> t_topologyScratch;
         constexpr std::size_t kMaxTopologyTriangles = 16384;
@@ -963,14 +968,21 @@ namespace ferf::retarget
         config.measurement = ReadProfileString(L"MeasurementMode", L"Legacy", path);
         const auto& mode = config.measurement;
         const auto schema = ReadProfileString(L"ExpressionSchema", L"", path);
+        const bool replacement = mode == "ReplacementCommit";
+        if (ReadProfileString(L"EnableReplacementCommitExperiment", L"0", path) != (replacement ? "1" : "0") ||
+            (replacement && schema != "1")) {
+            config.valid = false;
+            config.reason = "replacement requires independent opt-in and schema 1";
+            return config;
+        }
         config.selective = !schema.empty();
-        if (config.selective && (schema != "1" || mode != "MultiProxy" || config.write ||
+        if (config.selective && !replacement && (schema != "1" || mode != "MultiProxy" || config.write ||
             config.controlledCommit || config.continuousCommit || config.persistentCommit)) {
             config.valid = false;
             config.reason = "expression profile requires read-only MultiProxy";
             return config;
         }
-        config.strict = mode == "StrictCommit";
+        config.strict = replacement || mode == "StrictCommit";
         const bool known = config.strict || mode == "Legacy" || mode == "NativeBaseline" || mode == "Shadow" ||
             mode == "SingleProxy" || mode == "MultiProxy";
         if (!known || ReadProfileString(L"EnableBatchCommitExperiment", L"0", path) != (config.strict ? "1" : "0") ||
@@ -1018,6 +1030,25 @@ namespace ferf::retarget
                     parse(ReadProfileString(L"OrderedTopology", L"", path), config.topology) &&
                     parse(ReadProfileString(L"NeutralIdentity", L"", path), config.neutral) &&
                     p.Valid() && mapped == (p.replace | p.additive) && !config.targetShapeName.empty();
+            }
+            if (config.valid && config.selective) {
+                auto hash = UINT64_C(14695981039346656037);
+                const auto word = [&](std::uint64_t value) {
+                    for (unsigned i=0; i<8; ++i)
+                        hash = (hash ^ ((value >> (8*i)) & 255)) * UINT64_C(1099511628211);
+                };
+                word(config.topology); word(config.neutral); word(config.policies.replace); word(config.policies.additive);
+                word(std::bit_cast<unsigned>(config.profile.gain));
+                for (const auto& edge : config.profile.edges) {
+                    word(edge.source); word(std::bit_cast<unsigned>(edge.gain));
+                    for (unsigned char c : edge.target) word(c);
+                    word(0);
+                }
+                config.fingerprint = hash;
+                const auto declared = ReadProfileString(L"ProfileFingerprint", L"", path);
+                std::uint64_t expected = 0;
+                if (replacement || !declared.empty())
+                    config.valid = parse(declared, expected) && expected == hash;
             }
             if (!config.valid) { config.reason = "invalid batch profile"; return config; }
         }
@@ -1154,7 +1185,7 @@ namespace ferf::retarget
             if (a_config.selective && (a_backend != runtime::EvaluatorBackend::VerifiedCET ||
                 !a_config.requireReset || a_config.discovery || a_config.targetActorFormId != 0x14 ||
                 a_config.topology != g_runtime.asset.topologyHash || a_config.neutral != g_runtime.asset.neutralHash ||
-                !g_runtime.cache || g_runtime.cache->Size() > 2)) {
+                !g_runtime.cache || g_runtime.cache->Size() > kTargetLimit)) {
                 g_runtime.status.reason = "selective profile identity mismatch or unsupported target count";
                 return g_runtime.status;
             }
@@ -1190,15 +1221,24 @@ namespace ferf::retarget
             runtime::VerifyOgCpuIndexLayout(g_runtime.moduleBase) ? "PASS" : "UNQUALIFIED");
         // R8 first application is deliberately tied to the audited OG test
         // profile. No general write eligibility or AE support is asserted.
+        const auto replacementPilot = [&] {
+            const auto& p = a_config.profile;
+            const auto& masks = a_config.policies;
+            if (p.edges.size() != 2 || p.gain != 0.25F || p.edges[0].gain != 1 || p.edges[1].gain != 1 ||
+                p.edges[0].target != "FERF_Test_Mouth_Open" || p.edges[1].target != "FERF_Test_RUprLipUp") return false;
+            const auto a = p.edges[0].source, b = p.edges[1].source;
+            return ((a == 41 && b == 18) || (a == 2 && b == 44)) &&
+                masks.replace == (1ULL << a) && masks.additive == (1ULL << b);
+        };
         const bool pinnedAsset = a_config.strict ?
-            PinnedBatch(a_config.profile) && g_runtime.cache && g_runtime.cache->Size() == 2 &&
+            (a_config.selective ? replacementPilot() : PinnedBatch(a_config.profile)) && g_runtime.cache && g_runtime.cache->Size() == 2 &&
             a_config.proxyTriPath == "Meshes/Avatars/Shinano/Head.tri" &&
             _stricmp(hash.c_str(), "e0632ff071a7eff51644275c57f0e5ac2510edd6dfd954b6214924be560d02b2") == 0 :
             _stricmp(hash.c_str(), "31956ffefd623152d2db500afa3115103c41eed7f3b6834ab374842334dacc0f") == 0;
         g_runtime.status.controlledCommitArmed = a_config.write && a_config.controlledCommit &&
             a_config.requireReset && !a_config.discovery && a_config.minimumStableUpdates >= 3 &&
             a_config.targetActorFormId == 0x14 && a_config.targetShapeName == "Shinano_Head" &&
-            a_config.proxyRecordName == "FERF_Test_Mouth_Open" && g_runtime.sourceChannel == 41 &&
+            a_config.proxyRecordName == "FERF_Test_Mouth_Open" && g_runtime.sourceChannel == (a_config.selective && !a_config.profile.edges.empty() ? a_config.profile.edges.front().source : 41) &&
             pinnedAsset &&
             g_runtime.resourceLayoutVerified && a_backend == runtime::EvaluatorBackend::VerifiedCET;
         if (a_config.strict && !g_runtime.status.controlledCommitArmed) {
@@ -1219,7 +1259,8 @@ namespace ferf::retarget
         g_runtime.status.continuousObservation = g_runtime.status.persistentCommitArmed ||
             a_config.measurement == "Shadow" || a_config.measurement == "NativeBaseline" || g_runtime.cache.has_value();
         if (a_config.strict || g_runtime.status.continuousObservation) { g_runtime.loadBlocked.store(true); }
-        g_runtime.status.reason = a_config.strict ? "R12 strict batch armed; pinned OG feature route only" :
+        g_runtime.status.reason = a_config.strict && a_config.selective ? "R14 replacement armed; pinned OG feature route only" :
+            a_config.strict ? "R12 strict batch armed; pinned OG feature route only" :
             g_runtime.status.persistentCommitArmed ?
             "R10 persistent experimental pilot armed; general write qualification false" :
             g_runtime.status.continuousCommitArmed ?
@@ -1583,6 +1624,7 @@ namespace ferf::retarget
         unsigned slot = 0;
         if (selective) {
             if (!t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible) return;
+            proof.basis = NumericHash(native);
             std::ranges::copy(native, filtered.begin());
             std::ranges::copy(native, scalar.begin());
         }
@@ -1617,6 +1659,9 @@ namespace ferf::retarget
                 for (unsigned j=0; j<slot; ++j) if (names[j] == rec.nameHandle) return std::uint8_t{5};
                 for (const auto& name : g_runtime.batchNames)
                     if (name.Handle() == rec.nameHandle) return std::uint8_t{5};
+                proof.slots[slot] = {source, slot, address, rec.nameHandle, std::bit_cast<unsigned>(weight),
+                    rec.type, std::bit_cast<unsigned>(scale), rec.data, rec.modelVertices, rec.packedVertices,
+                    rec.runs, size, NumericHash(payload)};
                 names[slot++] = rec.nameHandle;
                 if (!selection.Add(source, policy, t_dispatch.batch)) return std::uint8_t{5};
                 if ((selection.preserved >> source) & 1)
@@ -1637,7 +1682,7 @@ namespace ferf::retarget
         if (selective) {
             if (!t_dispatch.selection.Complete(g_runtime.config.policies, t_dispatch.batch) ||
                 std::memcmp(filtered.data(), scalar.data(), filtered.size_bytes())) { n.prepare = 7; return; }
-            if (t_update.captureEpoch) t_dispatch.filteredHash = NumericHash(filtered);
+            if (t_update.captureEpoch || g_runtime.config.strict) t_dispatch.filteredHash = NumericHash(filtered);
         }
         // Native result is complete even when the source channel was omitted or
         // explicitly zero. Never manufacture a proxy record/weight for diagnosis.
@@ -1756,7 +1801,7 @@ namespace ferf::retarget
                     packed = (packed ^ static_cast<std::uint8_t>(bits >> (8*j))) * 0x100000001B3ull;
             }
             if (b.floatMismatch || b.packedMismatch) return true;
-            if (capture) t_dispatch.candidatePacked = packed;
+            if (selective) t_dispatch.candidatePacked = packed;
             n.ownedPackedHash = packed;
             t_dispatch.matched = true;
             if (!g_runtime.config.strict) return true;
@@ -1815,6 +1860,71 @@ namespace ferf::retarget
             t_update.actorIdentity}};
     }
 
+    unsigned VerifyReplacement(void* geometry, bool before) noexcept
+    {
+        const auto& d = t_dispatch;
+        const auto& n = d.numeric;
+        const auto& plan = d.batch;
+        auto* actor = RE::PlayerCharacter::GetSingleton();
+        if (!actor || reinterpret_cast<std::uintptr_t>(static_cast<RE::Actor*>(actor)) != t_update.actorIdentity ||
+            actor->GetFaceNodeSkinned() != t_update.node ||
+            FindDeclaredPart(reinterpret_cast<std::uintptr_t>(actor->GetObjectReference())) != t_update.declared)
+            return 1;
+        if (!CurrentCommitDomain(geometry) || !d.lockedChain.SameIdentity(
+            ReadResourceChain(t_update.node, geometry, d.morphData))) return 2;
+        std::array<unsigned, kNativeChannelCount> ids{};
+        std::array<float, kNativeChannelCount> weights{};
+        const auto count = d.inputCount;
+        if (!count || count > ids.size() || !ReadBytes(d.indices, ids.data(), count*sizeof(unsigned)) ||
+            !ReadBytes(d.weights, weights.data(), count*sizeof(float))) return 3;
+        std::uint64_t seen = 0;
+        for (unsigned i=0; i<count; ++i) {
+            if (ids[i] >= kNativeChannelCount || (seen & (1ULL << ids[i])) ||
+                std::bit_cast<unsigned>(weights[i]) != std::bit_cast<unsigned>(d.sourceWeights[ids[i]])) return 3;
+            seen |= 1ULL << ids[i];
+        }
+        ResolvedInputs now;
+        if (seen != plan.present || !ResolveInputs(d.morphData, count, ids.data(), weights.data(), now) ||
+            !now.auxiliarySupported || !now.recordsSupported || !now.count || now.count != d.resolved.count ||
+            now.count != d.selection.count || now.count != d.actualCount) return 4;
+        Selection selection{};
+        for (unsigned i=0; i<now.count; ++i) {
+            const auto source = now.sources[i];
+            std::uintptr_t address = 0, aux = 0;
+            unsigned bits = 0;
+            if (!selection.Add(source, g_runtime.config.policies, plan) ||
+                !ReadRaw(d.evalRecords + i*sizeof(address), address) || address != now.records[i] ||
+                !ReadRaw(d.evalWeights + i*sizeof(bits), bits) || bits != std::bit_cast<unsigned>(now.weights[i]) ||
+                (d.evalAux && (!ReadRaw(d.evalAux + i*sizeof(aux), aux) || aux))) return 5;
+            NativeRecord rec;
+            unsigned scale = 0, present = 0;
+            if (!ReadNativeRecord(address, rec) || !rec.supported ||
+                !ReadRaw(address+0x28,scale) || !ReadRaw(address+0x20,present) || !present) return 6;
+            const auto size = std::size_t(rec.packedVertices)*6 + rec.runs;
+            if (!size || size > t_packedScratch.size() || !ReadBytes(rec.data,t_packedScratch.data(),size)) return 7;
+            const diagnostics::SlotProof slot{source, i, address, rec.nameHandle, bits, rec.type, scale,
+                rec.data, rec.modelVertices, rec.packedVertices, rec.runs, size,
+                NumericHash(std::span(t_packedScratch).first(size))};
+            if (slot != proof.slots[i]) return 8;
+        }
+        if (selection.replaced != d.selection.replaced || selection.preserved != d.selection.preserved ||
+            !selection.Complete(g_runtime.config.policies,plan)) return 9;
+        if (before) {
+            const auto stride = t_update.basisStride;
+            const auto vertices = n.components/3;
+            if (!proof.basis || !ReadBytes(t_update.basisBase,t_numericPacked.data(),vertices*stride)) return 10;
+            for (unsigned i=0; i<vertices; ++i)
+                if (std::memcmp(t_numericPacked.data()+i*stride,t_update.basisExpected.data()+i*3,6)) return 10;
+        }
+        std::uint32_t owner = 0, depth = 0;
+        if (!ReadCommitLock(geometry,owner,depth) || owner != n.lockOwner || depth != 1) return 11;
+        const auto token = CurrentBindingToken();
+        auto identity = NumericHash(std::span<const std::uintptr_t>(token.tokens));
+        if (before) proof.pre = identity;
+        else proof.post = identity;
+        return 0;
+    }
+
     const void* SelectControlledCommit(void* geometry, const void* xyz) noexcept
     {
         Timer samplePreCommit{Stage::PreCommit};
@@ -1842,6 +1952,15 @@ namespace ferf::retarget
         }
         if (!t_dispatch.completeResolution || !t_dispatch.prefixMatch || !t_dispatch.actualAuxEligible) {
             return reject(ControlledGate::NativePrefix);
+        }
+        if (g_runtime.config.selective && t_dispatch.matched) {
+            const auto token = CurrentBindingToken();
+            proof.pre = NumericHash(std::span<const std::uintptr_t>(token.tokens));
+            if (!t_dispatch.planBuilt) proof.failure = VerifyReplacement(geometry, true);
+            if (proof.failure) {
+                t_dispatch.matched = false;
+                return reject(ControlledGate::FinalCheck);
+            }
         }
         if (!t_dispatch.planBuilt || !t_dispatch.lockedSample || t_dispatch.decodeBasis != 1) {
             return reject(ControlledGate::Plan);
@@ -1921,6 +2040,15 @@ namespace ferf::retarget
             owner != n.lockOwner || depth != 1) {
             return reject(ControlledGate::FinalCheck);
         }
+        if (g_runtime.config.selective) {
+            proof.failure = VerifyReplacement(geometry, true);
+            if (proof.failure || !g_runtime.binding.Matches(epoch,token,
+                g_runtime.config.minimumStableUpdates) || g_runtime.loadBlocked.load() ||
+                g_runtime.stickyWriteDisabled.load()) {
+                t_dispatch.matched = false;
+                return reject(ControlledGate::FinalCheck);
+            }
+        }
         // Consume budget before forwarding, even if post verification fails.
         if (!g_runtime.controlled.Select(true)) { return reject(ControlledGate::SessionRejected); }
         n.controlledGate = ControlledGate::Admitted;
@@ -1981,6 +2109,7 @@ namespace ferf::retarget
             if (n.substituted) { n.appliedMismatch += observed != PackOgBasis(t_ownedXYZ[i]); }
         }
         if (g_runtime.cache) {
+            if (g_runtime.config.selective) proof.nativePacked = expected;
             t_dispatch.evidence.expected = n.substituted ? n.ownedPackedHash : expected;
             t_dispatch.evidence.actual = actual;
             t_dispatch.evidence.packedMismatch += n.substituted ? n.appliedMismatch : witness.shape;
@@ -1993,6 +2122,11 @@ namespace ferf::retarget
             std::uint32_t owner = 0;
             t_dispatch.matched = t_dispatch.matched && ReadCommitLock(geometry, owner, n.lockDepthAfter) &&
                 owner == n.lockOwner && n.lockDepthAfter == n.lockDepthBefore && CurrentCommitDomain(geometry) && CheckBatchRecords(false);
+        }
+        if (g_runtime.config.selective && g_runtime.config.strict && t_dispatch.matched) {
+            const auto error = proof.pre ? VerifyReplacement(geometry, false) : 0u;
+            if (error) proof.failure = 100 + error;
+            t_dispatch.matched = !error && (!proof.pre || proof.pre == proof.post);
         }
         if (t_dispatch.fallbackLock) {
             std::uint32_t owner = 0;
@@ -2059,6 +2193,11 @@ namespace ferf::retarget
         t_dispatch.target = true;
         t_dispatch.morphData = a_morphData;
         t_dispatch.geometry = a_geometry;
+        if (g_runtime.config.selective) {
+            proof = {};
+            t_dispatch.indices = reinterpret_cast<std::uintptr_t>(a_indices);
+            t_dispatch.weights = reinterpret_cast<std::uintptr_t>(a_weights);
+        }
         t_dispatch.inputCount = a_count;
         Timer mapping{Stage::Mapping};
         if (a_count > kNativeChannelCount || (a_count && (!a_indices || !a_weights))) {
@@ -2172,6 +2311,9 @@ namespace ferf::retarget
                     return false;
             }
         }
+        t_dispatch.evalRecords = reinterpret_cast<std::uintptr_t>(a_records);
+        t_dispatch.evalWeights = reinterpret_cast<std::uintptr_t>(a_weights);
+        t_dispatch.evalAux = reinterpret_cast<std::uintptr_t>(a_auxiliary);
         t_dispatch.prefixMatch = true;
         if (a_auxiliary) {
             if (!ReadBytes(reinterpret_cast<std::uintptr_t>(a_auxiliary), auxiliary.data(),
@@ -2293,17 +2435,17 @@ namespace ferf::retarget
             else if (t_dispatch.batch.action == BatchAction::NativeFallback) ++g_runtime.batchFallback;
             else ++g_runtime.batchExact;
         }
-        if (g_runtime.config.selective && t_update.captureEpoch) {
+        if (g_runtime.config.selective && !g_runtime.config.strict && t_update.captureEpoch && g_runtime.cache) {
             const std::unique_lock guard(g_runtime.bindingMutex, std::try_to_lock);
             if (guard) {
                 const auto& p = g_runtime.config.policies;
                 const auto& sel = t_dispatch.selection;
                 auto b = t_dispatch.evidence;
-                b.sequence = 1;
+                b.sequence = ++g_runtime.sequence;
                 b.present = t_dispatch.batch.present;
                 b.positive = t_dispatch.batch.positive;
                 for (unsigned i=0; i<b.inputs.size(); ++i) b.inputs[i] = std::bit_cast<unsigned>(t_dispatch.sourceWeights[i]);
-                for (unsigned i=0; i<2; ++i) {
+                for (unsigned i=0; i<g_runtime.cache->Size(); ++i) {
                     b.weights[i] = std::bit_cast<unsigned>(t_dispatch.batch.weights[i]);
                     if (b.weights[i]) b.active |= 1ULL << i;
                 }
@@ -2318,7 +2460,7 @@ namespace ferf::retarget
                     !epochCurrent || t_update.targetAmbiguous || t_update.targetCandidates != 1 ||
                     g_runtime.loadBlocked.load() || epoch != g_runtime.lifecycleEpoch.load()) b.reason = R::InvalidResource;
                 g_runtime.replacement = {p.replace, p.additive, sel.preserved, sel.replaced,
-                    t_dispatch.filteredHash, t_dispatch.candidatePacked, sel.count, sel.retained, b};
+                    t_dispatch.filteredHash, t_dispatch.candidatePacked, sel.count, sel.retained, b, static_cast<unsigned>(g_runtime.cache->Size())};
             }
         }
         const bool proxyPrepared = n.proxyStatus == ProxyShadowStatus::Prepared;
@@ -2428,6 +2570,7 @@ namespace ferf::retarget
             }
             const std::unique_lock lock(g_runtime.bindingMutex, std::try_to_lock);
             const auto reason = [&] {
+                if (proof.failure && g_runtime.config.selective) return R::RecordMismatch;
                 if (n.substituted && n.controlled != ControlledResult::AppliedExact) return R::CommitMismatch;
                 if (g_runtime.stickyWriteDisabled.load()) return R::StickyFailure;
                 if (!lock) return R::ThreadMismatch;
@@ -2444,6 +2587,9 @@ namespace ferf::retarget
                 if (!t_dispatch.recordsChecked || n.controlledGate == ControlledGate::CurrentAnchor) return R::RecordMismatch;
                 if (!t_dispatch.matched || b.packedMismatch || (!n.substituted && !numericExact)) return R::CommitMismatch;
                 if (!t_dispatch.bindingStable || !n.sessionSampled) return R::Warmup;
+                if (g_runtime.config.selective && !n.substituted && n.controlled != ControlledResult::RecoveryExact &&
+                    (n.controlledGate == ControlledGate::Target || n.controlledGate == ControlledGate::BudgetUsed))
+                    return R::Warmup;
                 if (n.substituted || !b.active || n.controlled == ControlledResult::RecoveryExact) return R::None;
                 if (n.controlledGate == ControlledGate::Lock) return R::LockMismatch;
                 if (n.controlledGate == ControlledGate::CurrentTopology) return R::TopologyMismatch;
@@ -2457,7 +2603,24 @@ namespace ferf::retarget
                 b.status = reason != R::None ? 0 : n.substituted ? 1 :
                     n.controlled == ControlledResult::RecoveryExact ? 3 : 2;
                 b.sequence = ++g_runtime.sequence;
-                g_runtime.history[b.status] = b;
+                if (g_runtime.config.selective) {
+                    proof.batch = b;
+                    proof.count = t_dispatch.selection.count;
+                    proof.preserved = t_dispatch.selection.preserved;
+                    proof.replaced = t_dispatch.selection.replaced;
+                    proof.contributing = plan.contributing;
+                    proof.replace = g_runtime.config.policies.replace;
+                    proof.additive = g_runtime.config.policies.additive;
+                    proof.fingerprint = g_runtime.config.fingerprint;
+                    proof.targets = 2;
+                    proof.filtered = t_dispatch.filteredHash;
+                    proof.candidatePacked = t_dispatch.candidatePacked;
+                    proof.thread = n.lockOwner;
+                    proof.depth = n.lockDepthBefore;
+                    proof.gate = static_cast<unsigned>(n.controlledGate);
+                    g_runtime.events[b.status] = proof;
+                    g_runtime.events[4 + b.sequence % 4] = proof;
+                } else g_runtime.history[b.status] = b;
             }
         }
         if (!trace) { t_dispatch = {}; return false; }
@@ -2632,6 +2795,7 @@ namespace ferf::retarget
     void InvalidateBinding(bool loadBlocked) noexcept
     {
         const std::lock_guard lock(g_runtime.bindingMutex);
+        g_runtime.events = {};
         g_runtime.replacement = {};
         g_runtime.history = {};
         g_runtime.loadBlocked.store(loadBlocked);
@@ -2654,6 +2818,7 @@ namespace ferf::retarget
         std::array<std::uint64_t, diagnostics::reasons.size()> totals{};
         for (unsigned i = 0; i < totals.size(); ++i) totals[i] = g_runtime.rejects[i].load();
         return {
+            .events = g_runtime.events,
             .replacement = g_runtime.replacement,
             .history = g_runtime.history,
             .rejects = totals,

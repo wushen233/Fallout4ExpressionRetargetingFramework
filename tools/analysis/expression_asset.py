@@ -43,11 +43,21 @@ def graph(p):
             if name not in targets:
                 targets.append(name)
             edges.append((i, targets.index(name), unit(gain)))
-    require(0 < len(targets) <= 2 and len(targets) == len(p["targets"]) and len(edges) <= 3456, "registry")
+    require(0 < len(targets) <= 64 and len(targets) == len(p["targets"]) and len(edges) <= 3456, "registry")
     return list(masks.values()), [p["targets"][t]["delta"] for t in targets], edges
 
 
-def build(p, data):
+def fingerprint(p):
+    masks, names, edges = graph(p)
+    def bits(x):
+        return struct.unpack("<I", struct.pack("<f", x))[0]
+    words = [p["orderedTopology"], p["neutral"], *masks, bits(p["gain"])]
+    for i,j,g in edges:
+        words.extend((i, bits(g), *names[j].encode(), 0))
+    return int(fnv1a(b"".join(struct.pack("<Q", x) for x in words)), 16)
+
+
+def build(p, data, experiment=None):
     (replace, add), names, edges = graph(p)
     require(hashlib.sha256(data).hexdigest() == p["sha256"], "asset digest")
     v, t, _, table = records(data)
@@ -76,6 +86,23 @@ def build(p, data):
              "ProfileId="+p["id"], f"ReplaceMask={replace}", f"AdditiveMask={add}",
              f"OrderedTopology={p['orderedTopology']}", f"NeutralIdentity={p['neutral']}",
              f"BatchGain={unit(p['gain'])}", f"BatchEdgeCount={len(edges)}"]
+    lines += ["EnableReplacementCommitExperiment=0", f"ProfileFingerprint={fingerprint(p)}"]
+    if experiment:
+        require(experiment in ("one", "bounded", "persistent") and p["gain"] == 0.25 and
+                names == ["FERF_Test_Mouth_Open", "FERF_Test_RUprLipUp"] and
+                edges in ([(41,0,1.),(18,1,1.)], [(2,0,1.),(44,1,1.)]) and
+                replace == 1 << edges[0][0] and add == 1 << edges[1][0], "pilot only")
+        lines[lines.index("MeasurementMode=MultiProxy")] = "MeasurementMode=ReplacementCommit"
+        if replace == 1 << 41:
+            lines[lines.index("ProxySourceChannel=JawOpen")] = "ProxySourceChannel=RUprLidDn"
+        switches = ["RetargetWrite","BatchCommitExperiment","ReplacementCommitExperiment","ControlledCommitExperiment"]
+        if experiment != "one":
+            switches.append("ContinuousCommitExperiment")
+        if experiment == "persistent":
+            switches.append("PersistentCommitExperiment")
+        for switch in switches:
+            lines[lines.index("Enable"+switch+"=0")] = "Enable"+switch+"=1"
+        lines.append("PersistentProxyGainPercent=25")
     return "\n".join(lines + [f"BatchEdge{k}={i},{names[j]},{g}" for k, (i,j,g) in enumerate(edges)])+"\n"
 
 
@@ -87,12 +114,15 @@ def verify(p, w):
     require(len(values) == 54 and 0 <= present < 2**54 and
             all(0 <= x <= 1 and (not x or present >> i & 1) for i,x in enumerate(values)), "inputs")
     positive = sum(1 << i for i,x in enumerate(values) if x)
-    sums, replaced = [0., 0.], 0
+    sums, replaced, contributing = [0.] * len(names), 0, 0
     for i,j,g in edges:
         sums[j] += values[i]*g
         if single(values[i]*g*unit(p["gain"])) > 0:
+            contributing |= 1 << i
             replaced |= (1 << i) & masks[0]
     bits = [struct.unpack("<I", struct.pack("<f", min(1., x*unit(p["gain"]))))[0] for x in sums]
+    if "contributing" in w:
+        require(w["contributing"] == contributing, "contributing")
     kept = w["preserved"]
     require(w["positive"] == positive and w["weights"] == bits and
             w["active"] == sum(1 << i for i,x in enumerate(bits) if x), "weights")
@@ -104,16 +134,63 @@ def verify(p, w):
             and (w["active"] or w["production"] == w["filtered"]), "hashes")
 
 
+def verify_history(p, rt):
+    require(rt["measurement"] == "ReplacementCommit" and not rt["stickyWriteDisabled"]
+            and not rt["controlledFailed"] and not rt["recoveryFailed"], "session")
+    unique = {}
+    for w in rt["replacementV2"]:
+        seq = w["sequence"]
+        require(seq > 0 and unique.setdefault(seq, w) == w and w["fingerprint"] == fingerprint(p), "identity")
+    require(unique, "empty history")
+    applied, recovered = [], []
+    for seq, w in sorted(unique.items()):
+        status = w["status"]
+        if not status:
+            require(w["reason"] != "none", "unclassified rejection")
+            continue
+        verify(p, w)
+        require(status in (1,2,3) and w["preserve"] == ((1<<54)-1) ^ (w["replace"] | w["additive"])
+                and w["pre"] == w["post"] == w["resource"] != 0 and w["depth"] == 1 and w["thread"]
+                and w["basis"] and w["epoch"] and w["serial"] and w["nativePacked"]
+                and not (w["failure"] or w["floatMismatch"] or w["packedMismatch"]), "domain")
+        sources, addresses, handles = set(), set(), set()
+        for j, slot in enumerate(w["slots"]):
+            src, index, addr, name, bits, kind, scale, data, vertices, packed, runs, length, digest = slot
+            require(0 <= src < 54 and src not in sources and index == j and bits == w["inputs"][src]
+                    and addr and addr not in addresses and name and name not in handles and not kind
+                    and data and 0 < packed <= vertices <= 8192 and 0 < runs <= vertices//4
+                    and 6*packed+runs == length and digest and math.isfinite(struct.unpack("<f",struct.pack("<I",scale))[0]), "slot")
+            sources.add(src)
+            addresses.add(addr)
+            handles.add(name)
+        require(sum(1<<i for i in sources) == w["preserved"] | w["replaced"], "source coverage")
+        if status == 1:
+            require(w["active"] and w["actual"] == w["candidatePacked"] != w["nativePacked"], "application")
+            applied.append(seq)
+        else:
+            require(w["actual"] == w["nativePacked"], "native recovery")
+            if status == 3:
+                recovered.append(seq)
+    require(bool(applied) == bool(rt["controlledPassed"]) and bool(recovered) == bool(rt["recoveryPassed"]), "counters")
+    return {"applied":applied, "recovered":recovered, "samples":len(unique)}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("profile", type=Path)
     parser.add_argument("tri", type=Path)
+    parser.add_argument("--experiment", choices=("one","bounded","persistent"))
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     profile = json.loads(args.profile.read_bytes())
-    ini = build(profile, args.tri.read_bytes())
+    ini = build(profile, args.tri.read_bytes(), args.experiment)
     if args.manifest:
         manifest = json.loads(args.manifest.read_bytes())
-        require(manifest["runtime"] == profile["runtime"] and manifest["retarget"]["measurement"] == "MultiProxy", "runtime")
-        verify(profile, manifest["retarget"]["replacementShadow"])
+        require(manifest["runtime"] == profile["runtime"], "runtime")
+        rt = manifest["retarget"]
+        if rt["measurement"] == "ReplacementCommit":
+            print(verify_history(profile, rt))
+        else:
+            require(rt["measurement"] == "MultiProxy", "mode")
+            verify(profile, rt["replacementShadow"])
     print(ini, end="")

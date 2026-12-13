@@ -158,12 +158,35 @@ def check_inventory(raw: str, revision: str) -> dict:
             for target, items in sections.items()}
 
 
+def candidate_files(root):
+    paths = sorted(root.glob("docs/FERF-03C-R*.md")) + sorted(root.glob("config/shinano-*.json"))
+    files = [p.relative_to(root).as_posix() for p in paths]
+    for required in ("docs/FERF-03C-R13.md", "docs/FERF-03C-R14.md", "config/shinano-split.json",
+                     "config/shinano-transport.json"):
+        if required not in files:
+            raise ValueError("missing candidate input " + required)
+    return files
+
+
+def version(root):
+    header = (root / "include/ferf/version.h").read_text()
+    value = ".".join(re.search(r"kVersion" + key + r" = (\d+);", header)[1]
+                     for key in ("Major", "Minor", "Patch"))
+    lua = (root / "xmake.lua").read_text()
+    if f'set_version("{value}")' not in lua or f'version = "{value}"' not in lua:
+        raise ValueError("DLL version mismatch")
+    for path in ("tools/build/compile-upstream.ps1", ".github/workflows/plugin-compile.yml"):
+        if f"FERF-{value}-OG-Shadow-" not in (root / path).read_text():
+            raise ValueError("artifact version mismatch")
+    return value
+
+
 def check_write_defaults(text: str) -> None:
     config = configparser.ConfigParser(interpolation=None)
     config.read_string(text)
     for key in ("EnableRetargetWrite", "EnableControlledCommitExperiment",
                 "EnableContinuousCommitExperiment", "EnablePersistentCommitExperiment",
-                "EnableBatchCommitExperiment"):
+                "EnableBatchCommitExperiment", "EnableReplacementCommitExperiment"):
         if config.get("Retarget", key, fallback=None) != "0":
             raise ValueError(f"write switch must default to zero: {key}")
 
@@ -234,7 +257,10 @@ def main() -> None:
         "configuredLinkInventoryValidated": True,
         "experimentalArtifactEligible": True,
     }
-    build_manifest = {
+    release = version(project)
+    if args.output.name != f"FERF-{release}-OG-Shadow-{revision[:8]}.zip":
+        raise ValueError("candidate filename mismatch")
+    build_manifest = {"version": release,
         "schema": 1, "commit": revision, "dllSha256": sha256(dll),
         "dllBytes": len(dll), "architecture": "AMD64 PE32+",
         "liveGameTested": False, "proxyWriteEligible": False,
@@ -261,19 +287,9 @@ def main() -> None:
             for relative, name in (
                 ("LICENSE", "LICENSE"), ("EXCEPTIONS", "EXCEPTIONS"),
                 ("COPYRIGHT.md", "COPYRIGHT.md"),
-                ("docs/FERF-03C-R2.md", "docs/FERF-03C-R2.md"),
-                ("docs/FERF-03C-R3.md", "docs/FERF-03C-R3.md"),
-                ("docs/FERF-03C-R4.md", "docs/FERF-03C-R4.md"),
-                ("docs/FERF-03C-R5.md", "docs/FERF-03C-R5.md"),
-                ("docs/FERF-03C-R6.md", "docs/FERF-03C-R6.md"),
-                ("docs/FERF-03C-R6R1.md", "docs/FERF-03C-R6R1.md"),
-                ("docs/FERF-03C-R7.md", "docs/FERF-03C-R7.md"),
-                ("docs/FERF-03C-R8.md", "docs/FERF-03C-R8.md"),
-                ("docs/FERF-03C-R8R1.md", "docs/FERF-03C-R8R1.md"),
-                ("docs/FERF-03C-R9.md", "docs/FERF-03C-R9.md"),
-                ("docs/FERF-03C-R10.md", "docs/FERF-03C-R10.md"),
-                ("docs/FERF-03C-R12.md", "docs/FERF-03C-R12.md"),
-                ("docs/FERF-03C-R11.md", "docs/FERF-03C-R11.md"),
+                *((path, path) for path in candidate_files(project)),
+                ("tools/analysis/expression_asset.py", "tools/analysis/expression_asset.py"),
+                ("tools/research/make_shinano_proxy_tri.py", "tools/research/make_shinano_proxy_tri.py"),
                 ("docs/DISTRIBUTION.md", "docs/DISTRIBUTION.md"),
                 ("docs/SOURCE-BUNDLE.md", "docs/SOURCE-BUNDLE.md"),
                 ("config/FERF.Shinano-Shadow.ini", "experiment-configs/FERF.Shinano-Shadow.ini"),

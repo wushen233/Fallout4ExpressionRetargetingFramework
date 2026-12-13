@@ -1088,6 +1088,14 @@ def main() -> None:
     if args.manifest:
         rt = manifest.get("retarget", {})
         result["percentiles"] = {k: timing_percentiles(v) for k, v in rt.get("timingNs", {}).items()}
+        if rt.get("measurement") == "ReplacementCommit":
+            from tools.analysis.expression_asset import fingerprint, verify_history
+            root = Path(__file__).resolve().parents[2]
+            if not (root / "config").exists():
+                root = Path(__file__).resolve().parents[1]
+            profiles = [json.loads(path.read_bytes()) for path in (root / "config").glob("shinano-*.json")]
+            profile, = [p for p in profiles if rt["replacementV2"] and fingerprint(p) == rt["replacementV2"][0]["fingerprint"]]
+            result["replacementV2"] = verify_history(profile, rt)
         if rt.get("measurement") == "StrictCommit":
             samples = sorted(rt["batchWitnesses"], key=lambda w: w["sequence"])
             result["batchWitnesses"] = [
