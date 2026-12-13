@@ -1089,7 +1089,12 @@ def main() -> None:
         rt = manifest.get("retarget", {})
         result["percentiles"] = {k: timing_percentiles(v) for k, v in rt.get("timingNs", {}).items()}
         if rt.get("measurement") == "StrictCommit":
-            result["batchWitness"] = verify_batch_witness(rt["batchWitness"])
+            samples = sorted(rt["batchWitnesses"], key=lambda w: w["sequence"])
+            result["batchWitnesses"] = [
+                {"sequence": w["sequence"], **(verify_batch_witness(w) if w["status"] else
+                 {"verified": False, "reason": w["reason"]})} for w in samples]
+            if not samples:
+                parser.error("missing strict batch evidence")
     candidates = (
         Path(__file__).with_name("native_channels.json"),
         Path(__file__).resolve().parents[2] / "assets/data/native_channels.json",

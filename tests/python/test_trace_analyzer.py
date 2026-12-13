@@ -23,6 +23,8 @@ def traces(tmp_path_factory):
     prefix = tmp_path_factory.mktemp("ferf") / "trace"
     subprocess.run([executable, "--export-trace-fixtures", str(prefix)], check=True)
     manifest = json.loads(Path(f"{prefix}.manifest.json").read_text(encoding="utf-8"))
+    from analysis.trace_analyzer import verify_batch_witness
+    assert verify_batch_witness(manifest["retarget"]["batchWitnesses"][0])["status"] == 2
     assert manifest["schema"] == 3
     assert manifest["retarget"]["configured"] is True
     assert manifest["retarget"]["lifecycleEpoch"] == 2

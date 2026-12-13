@@ -248,7 +248,8 @@ namespace ferf::retarget
             std::optional<DeltaCache> cache;
             std::vector<NameProbe> batchNames;
             RecordSet priorRecords{}, applicationRecords{};
-            diagnostics::BatchWitness last{};
+            std::array<diagnostics::BatchWitness, 4> history{};
+            std::uint64_t sequence = 0;
             std::array<std::atomic<std::uint64_t>, diagnostics::reasons.size()> rejects{};
             std::atomic<std::uint64_t> batchExact{}, batchFallback{}, batchRejected{};
             NameProbe proxyName;
@@ -295,7 +296,8 @@ namespace ferf::retarget
                 batchNames.clear();
                 priorRecords = {};
                 applicationRecords = {};
-                last = {};
+                history = {};
+                sequence = 0;
                 for (auto& count : rejects) count.store(0);
                 batchExact = batchFallback = batchRejected = 0;
                 for (auto& c : counters) {
@@ -1190,7 +1192,8 @@ namespace ferf::retarget
         g_runtime.status.continuousObservation = g_runtime.status.persistentCommitArmed ||
             a_config.measurement == "Shadow" || a_config.measurement == "NativeBaseline" || g_runtime.cache.has_value();
         if (a_config.strict || g_runtime.status.continuousObservation) { g_runtime.loadBlocked.store(true); }
-        g_runtime.status.reason = g_runtime.status.persistentCommitArmed ?
+        g_runtime.status.reason = a_config.strict ? "R12 strict batch armed; pinned OG feature route only" :
+            g_runtime.status.persistentCommitArmed ?
             "R10 persistent experimental pilot armed; general write qualification false" :
             g_runtime.status.continuousCommitArmed ?
             "R9 bounded repeated experiment armed; general write qualification false" :
@@ -1199,7 +1202,7 @@ namespace ferf::retarget
             "shadow-only; controlled commit not armed";
         REX::INFO("[FERF] controlledCommitArmed={} continuousCommitArmed={} persistentCommitArmed={} processBudget={} gainPercent={} featureOnly=true captureOnly={}",
             g_runtime.status.controlledCommitArmed, g_runtime.status.continuousCommitArmed, g_runtime.status.persistentCommitArmed,
-            g_runtime.controlled.Budget(), g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
+            g_runtime.controlled.Budget(), a_config.strict ? 25 : g_runtime.status.persistentCommitArmed ? a_config.persistentGainPercent : 5,
             !g_runtime.status.continuousObservation);
         return g_runtime.status;
     }
@@ -1227,7 +1230,14 @@ namespace ferf::retarget
 
     bool BeginUpdate(void* a_node, std::uint64_t captureEpoch, diagnostics::TraceEvent& witness) noexcept
     {
-        if (++t_updateDepth != 1) { return false; }
+        if (++t_updateDepth != 1) {
+            if (g_runtime.config.strict && t_update.target && t_update.node == a_node) {
+                t_update.targetAmbiguous = true;
+                if (t_dispatch.numeric.substituted || g_runtime.pendingNode.load())
+                    g_runtime.stickyWriteDisabled.store(true);
+            }
+            return false;
+        }
         t_update = {};
         t_dispatch = {};
         if (!g_runtime.status.configured) { return false; }
@@ -1651,7 +1661,8 @@ namespace ferf::retarget
         n.floating = witness.flag = witness.shape == 0 ? 1 : 8;
         if (g_runtime.cache) {
             n.featureCommit = feature;
-            if (g_runtime.config.strict) t_dispatch.evidence.native = NumericHash(actual);
+            if (g_runtime.config.strict)
+                t_dispatch.evidence.native = t_update.captureEpoch ? witness.auxiliary : NumericHash(actual);
             if ((g_runtime.config.strict && flag) || n.floating != 1 || !t_dispatch.topologyMatch || !CurrentCommitDomain(geometry) ||
                 std::fegetround() != FE_TONEAREST || !ReadCommitLock(geometry, n.lockOwner, n.lockDepthBefore)) return true;
             if (g_runtime.config.strict && n.lockDepthBefore != 1) return true;
@@ -1961,6 +1972,11 @@ namespace ferf::retarget
         void* a_geometry) noexcept
     {
         if (t_updateDepth != 1) { return; }
+        if (g_runtime.config.strict && t_dispatch.active) {
+            t_update.targetAmbiguous = true;
+            if (t_dispatch.numeric.substituted || g_runtime.pendingNode.load())
+                g_runtime.stickyWriteDisabled.store(true);
+        }
         t_dispatch = {};
         t_update.decodeGeometry = nullptr;
         t_update.decodeEvaluatorEntries = 0;
@@ -1991,7 +2007,7 @@ namespace ferf::retarget
             if (channel >= kNativeChannelCount || t_dispatch.sourcePresent[channel] ||
                 !std::isfinite(a_weights[input]) || a_weights[input] < 0.0F || a_weights[input] > 1.0F) {
                 if (g_runtime.config.strict) ++g_runtime.rejects[static_cast<unsigned>(diagnostics::BatchRejectReason::InvalidInput)];
-            t_dispatch = {};
+                t_dispatch = {};
                 return;
             }
             {
@@ -2247,7 +2263,7 @@ namespace ferf::retarget
                 const bool wasRecovered = g_runtime.controlled.State() == ControlledState::Recovered;
                 bool appliedVerified = false;
                 if (n.substituted) {
-                    const bool passed = same && common && n.controlled == ControlledResult::AppliedExact &&
+                    const bool passed = same && common && !t_update.targetAmbiguous && t_update.targetCandidates == 1 && n.controlled == ControlledResult::AppliedExact &&
                         !g_runtime.stickyWriteDisabled.load();
                     if (g_runtime.controlled.Finish(passed)) {
                         g_runtime.controlledPassed.fetch_add(1);
@@ -2344,12 +2360,12 @@ namespace ferf::retarget
                 return R::InvalidResource;
             }();
             if (reason != R::None) ++g_runtime.rejects[static_cast<unsigned>(reason)];
-            if (lock) {
+            if (lock && epoch == g_runtime.lifecycleEpoch.load()) {
                 b.reason = reason;
                 b.status = reason != R::None ? 0 : n.substituted ? 1 :
                     n.controlled == ControlledResult::RecoveryExact ? 3 : 2;
-                b.sequence = g_runtime.last.sequence + 1;
-                g_runtime.last = b;
+                b.sequence = ++g_runtime.sequence;
+                g_runtime.history[b.status] = b;
             }
         }
         if (!trace) { t_dispatch = {}; return false; }
@@ -2524,7 +2540,7 @@ namespace ferf::retarget
     void InvalidateBinding(bool loadBlocked) noexcept
     {
         const std::lock_guard lock(g_runtime.bindingMutex);
-        g_runtime.last = {};
+        g_runtime.history = {};
         g_runtime.loadBlocked.store(loadBlocked);
         g_runtime.lifecycleEpoch.fetch_add(1);
         g_runtime.binding.Invalidate();
@@ -2550,7 +2566,7 @@ namespace ferf::retarget
         std::array<std::uint64_t, diagnostics::reasons.size()> totals{};
         for (unsigned i = 0; i < totals.size(); ++i) totals[i] = g_runtime.rejects[i].load();
         return {
-            .batch = g_runtime.last,
+            .history = g_runtime.history,
             .rejects = totals,
             .mode = g_runtime.config.valid ? g_runtime.config.measurement.c_str() : "Invalid",
             .timing = snapshot,

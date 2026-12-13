@@ -32,7 +32,7 @@ and another application. Missing evaluator cannot prove recovery.
 Cross edges keep both targets active for either positive source except
 rounding underflow. Partial zero uses a split offline profile.
 
-Latest strict dispatch witness in retarget.batchWitness has status
+Latest strict dispatch per status in retarget.batchWitnesses uses status
 0 rejected, 1 applied, 2 native fallback, 3 verified recovery. Route 2
 is feature. Expected is the selected output. Use trace_analyzer.py CSV
 --manifest JSON to independently replay the pinned weights. Compare
@@ -49,7 +49,7 @@ of child payloads. Fast mode remains unavailable until engine generation
 or retained ownership covers table, payload, geometry and buffer through
 commit and detects same-address reuse. Never qualify by age or address.
 Timers overlap. Histogram upper bounds double from 1 to 4096 us plus
-overflow. Benchmark stages 0 mapping, 1 composition, 2 scalar, 3 all
+overflow. Benchmark stages 0 mapping, 1 composition, 2 scalar, 3 resource identity, topology, names and all
 packed payload comparisons on independent copies. Strides 8 and 1
 exercise sparse and dense groups. Engine memory reads and locks require
 live profiling. Do not add stage means to estimate incremental CPU cost.

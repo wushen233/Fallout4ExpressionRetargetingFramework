@@ -36,7 +36,7 @@ namespace ferf::diagnostics
     };
     struct RetargetManifestSnapshot
     {
-        BatchWitness batch{};
+        std::array<BatchWitness, 4> history{};
         std::array<std::uint64_t, reasons.size()> rejects{};
         std::string_view mode = "Legacy";
         std::array<Timing, stageNames.size()> timing{};
@@ -83,9 +83,13 @@ namespace ferf::diagnostics
         for (std::size_t i = 1; i < reasons.size(); ++i)
             out << (i == 1 ? "" : ",") << '"' << reasons[i] << "\":" << s.rejects[i];
         out << "},\n";
-        const auto& b = s.batch;
-        if (b.sequence) {
-            out << "    \"batchWitness\":{\"profile\":\"Shinano-R12-v1\",\"sequence\":" << b.sequence
+        out << "    \"batchWitnesses\": [";
+        bool first = true;
+        for (const auto& b : s.history) {
+            if (!b.sequence) continue;
+            if (!first) out << ',';
+            first = false;
+            out << "{\"profile\":\"Shinano-R12-v1\",\"sequence\":" << b.sequence
                 << ",\"present\":" << b.present << ",\"positive\":" << b.positive
                 << ",\"active\":" << b.active << ",\"count\":" << ((b.active & 1) + (b.active >> 1))
                 << ",\"weights\":[" << b.weights[0] << ',' << b.weights[1] << "],\"inputs\":[";
@@ -95,9 +99,9 @@ namespace ferf::diagnostics
                 << ",\"actual\":" << b.actual << ",\"floatMismatch\":" << b.floatMismatch
                 << ",\"packedMismatch\":" << b.packedMismatch << ",\"resource\":" << b.resource
                 << ",\"epoch\":" << b.epoch << ",\"serial\":" << b.serial << ",\"route\":" << b.route
-                << ",\"status\":" << b.status << ",\"reason\":\"" << reasons[static_cast<unsigned>(b.reason)] << "\"},\n";
+                << ",\"status\":" << b.status << ",\"reason\":\"" << reasons[static_cast<unsigned>(b.reason)] << "\"}";
         }
-        out
+        out << "],\n"
             << "    \"measurement\": \"" << s.mode << "\",\n"
             << "    \"batchExact\": " << s.batchExact << ", \"batchFallback\": " << s.batchFallback
             << ", \"batchRejected\": " << s.batchRejected << ",\n    \"timingNs\": {";

@@ -115,7 +115,14 @@ bool ExportTraceFixtures(const char* path)
     {
         std::ofstream manifest(std::string(path) + ".manifest.json");
         manifest << "{\n  \"schema\": 3,\n";
-        WriteRetargetManifestTail(manifest, {.configured = true, .assetValid = true,
+        std::array<BatchWitness, 4> history{};
+        auto& b = history[2];
+        b.sequence = b.serial = b.resource = b.epoch = 1;
+        b.route = b.status = 2;
+        b.native = b.production = b.reference = 100;
+        b.actual = b.expected = 200;
+        b.present = 1ull << 41;
+        WriteRetargetManifestTail(manifest, {.history = history, .configured = true, .assetValid = true,
             .shadowReady = true, .stableUpdates = 3, .lifecycleEpoch = 2, .observationSerial = 1,
             .builtShadowPlans = 9, .candidateShadowPlans = 7});
         if (!manifest) { return false; }

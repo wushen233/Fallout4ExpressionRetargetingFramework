@@ -1,5 +1,8 @@
 #include "ferf/expression_profile.h"
 #include <chrono>
+#include "ferf/topology.h"
+#include "ferf/resource_binding.h"
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -40,6 +43,14 @@ int main()
         auto plan = cache->Evaluate(weights, present);
         std::vector<PackedDiff> observed;
         for (unsigned i = 0; i < n; ++i) observed.push_back(cache->Payload(i));
+        std::vector<std::uint32_t> indices(4096 * 3);
+        for (unsigned j = 0; j < indices.size(); ++j) indices[j] = j % tri.vertexCount;
+        std::vector<std::uint8_t> bytes(indices.size() * 4);
+        std::memcpy(bytes.data(), indices.data(), bytes.size());
+        std::vector<std::uint64_t> a(4096), b(4096);
+        ResourceChain resource{.container=1,.extra=2,.holder=3,.link=4,.middle=5,.owner=6,
+            .morphData=7,.nodeResource=8,.animation=9,.status=1};
+        auto current = resource;
         for (unsigned stage = 0; stage < 4; ++stage) {
             const auto before = calls;
             double checksum = 0;
@@ -50,9 +61,12 @@ int main()
                     plan = cache->Evaluate(weights, present);
                     checksum += plan.weights[0];
                 } else if (stage == 3) {
+                    if (!resource.SameIdentity(current) ||
+                        CompareTopology(indices, bytes, 4, tri.vertexCount, a, b).status != TopologyStatus::Exact)
+                        return 5;
                     for (unsigned i = 0; i < n; ++i) {
                         const auto& d = observed[i];
-                        if (!cache->Payload(i).Matches(d.modelVertices, d.packedVertices,
+                        if (cache->Id(i) != tri.records[i].name || !cache->Payload(i).Matches(d.modelVertices, d.packedVertices,
                             d.runCount, d.scale, d.bytes)) return 4;
                         checksum += d.packedVertices;
                     }
